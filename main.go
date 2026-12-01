@@ -81,7 +81,7 @@ Replacing Synapse on the same server name:
 }
 
 type sourceFlags struct {
-	bridges                                    []string
+	bridges, skipAppservices                   []string
 	requireLossless                            bool
 	kind, tuwunelDump, serverUser              string
 	url, token, user, password, adminToken, db string
@@ -96,6 +96,7 @@ type sourceFlags struct {
 func (f *sourceFlags) register(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.StringSliceVar(&f.bridges, "from-appservice-registration", nil, "source bridge registration YAML, to preserve bot accounts and devices (repeatable)")
+	fs.StringSliceVar(&f.skipAppservices, "skip-appservice", nil, "appservice ID whose accounts are left out of the export (repeatable)")
 	fs.StringVar(&f.url, "from", "", "source homeserver client API URL")
 	fs.StringVar(&f.kind, "from-type", "synapse", "source server type: synapse or tuwunel")
 	fs.StringVar(&f.tuwunelDump, "tuwunel-dump", "", "directory of offline Tuwunel RocksDB hex scans, to keep passwords and sessions")
@@ -293,6 +294,9 @@ func (f *sourceFlags) openAPI(ctx context.Context) (*source, error) {
 		if err != nil {
 			return nil, err
 		}
+		users = slices.DeleteFunc(users, func(u migrate.SynapseUser) bool {
+			return u.AppserviceID != "" && slices.Contains(f.skipAppservices, u.AppserviceID)
+		})
 		if f.kind == "tuwunel" {
 			bot := "@" + f.serverUser + ":" + admin.UserID.Homeserver()
 			users = slices.DeleteFunc(users, func(u migrate.SynapseUser) bool { return u.UserID == bot })

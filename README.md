@@ -182,6 +182,7 @@ export. Bot and puppet accounts retain their profiles and account data, includin
 device-less puppets. Existing devices retain their IDs and public keys.
 Bridge accounts use appservice credentials and Synapse database data, including
 on MAS deployments. Registrations are archived and restored during import.
+Pass `--skip-appservice <id>` to leave a bridge's accounts out of the export.
 
 For an older archive whose report says a bridge recipient or inviter was not
 restored, recover the omitted accounts before rerunning import:

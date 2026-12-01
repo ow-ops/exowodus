@@ -878,3 +878,35 @@ func TestEachExportsAccountsConcurrently(t *testing.T) {
 		}
 	}
 }
+
+func TestSynapseSourceSkipsAppservice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/_matrix/client/v3/account/whoami":
+			_, _ = w.Write([]byte(`{"user_id":"@admin:example.org"}`))
+		case "/_synapse/admin/v2/users":
+			_, _ = w.Write([]byte(`{"users":[{"name":"@alice:example.org"},{"name":"@_webhooks_test:example.org"}]}`))
+		case "/_synapse/admin/v2/users/@alice:example.org":
+			_, _ = w.Write([]byte(`{}`))
+		case "/_synapse/admin/v2/users/@_webhooks_test:example.org":
+			_, _ = w.Write([]byte(`{"appservice_id":"hookshot"}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	f := sourceFlags{kind: "synapse", url: srv.URL, adminToken: "admin-token", allUsers: true, db: "unused"}
+	if _, err := f.openAPI(t.Context()); err == nil || !strings.Contains(err.Error(), "appservice hookshot") {
+		t.Fatalf("unregistered appservice account accepted: %v", err)
+	}
+	f.skipAppservices = []string{"hookshot"}
+	s, err := f.openAPI(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.users) != 1 || s.users[0].UserID != "@alice:example.org" {
+		t.Fatalf("users = %+v", s.users)
+	}
+}
