@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -80,12 +81,21 @@ func (d *SynapseDB) CheckAppserviceQueues(ctx context.Context, bridges []*Bridge
 	}
 	for _, b := range bridges {
 		var count int
-		if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM application_services_txns WHERE as_id=$1`, b.ID).Scan(&count); err != nil {
+		if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM application_services_txns WHERE as_id=$1 AND COALESCE(event_ids,'') <> '[]'`, b.ID).Scan(&count); err != nil {
 			return fmt.Errorf("source appservice queue: %w", err)
 		}
-		if count != 0 {
+		if count == 0 {
+			continue
+		}
+		var state sql.NullString
+		err := d.db.QueryRowContext(ctx, `SELECT state FROM application_services_state WHERE as_id=$1`, b.ID).Scan(&state)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("source appservice state: %w", err)
+		}
+		if state.String == "down" {
 			return fmt.Errorf("bridge %s has %d undelivered transactions (message batches); keep it running until it receives them, then stop it and take a fresh database backup", b.ID, count)
 		}
+		return fmt.Errorf("bridge %s has %d stranded transactions (message batches) that Synapse will not retry; stop Synapse, run UPDATE application_services_state SET state='down' WHERE as_id='%s', start it with the bridge running until they are delivered, then stop the bridge and take a fresh database backup", b.ID, count, b.ID)
 	}
 	return nil
 }

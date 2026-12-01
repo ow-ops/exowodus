@@ -170,7 +170,8 @@ same encryption device.
 Bridge imports require [original-event transfer](#relay---relay-name), the original
 server name and all pending messages delivered to bridges. If Synapse export
 reports undelivered messages, run the bridge until it receives them, then stop
-it and take a fresh backup before retrying. Replay is refused because new
+it and take a fresh backup before retrying. Synapse does not retry stranded
+messages; the error lists the steps to resend them. Replay is refused because new
 event IDs break replies, edits, reactions and threads stored in bridge databases.
 An archive already replayed with changed IDs requires a fresh destination for
 this workflow. Exowodus checks preserved history before releasing bridge delivery;

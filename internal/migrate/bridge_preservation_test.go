@@ -64,10 +64,12 @@ func TestSynapseBridgeSourceMustDrain(t *testing.T) {
 	for _, statement := range []string{
 		`CREATE TABLE appservice_stream_position (stream_ordering BIGINT)`,
 		`CREATE TABLE events (stream_ordering BIGINT)`,
-		`CREATE TABLE application_services_txns (as_id TEXT, txn_id BIGINT)`,
+		`CREATE TABLE application_services_txns (as_id TEXT, txn_id BIGINT, event_ids TEXT)`,
+		`CREATE TABLE application_services_state (as_id TEXT, state TEXT)`,
 		`INSERT INTO appservice_stream_position VALUES (4)`,
 		`INSERT INTO events VALUES (5)`,
-		`INSERT INTO application_services_txns VALUES ('bridge',1)`,
+		`INSERT INTO application_services_txns VALUES ('bridge',1,'["$event"]')`,
+		`INSERT INTO application_services_txns VALUES ('bridge',2,'[]')`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
@@ -81,10 +83,16 @@ func TestSynapseBridgeSourceMustDrain(t *testing.T) {
 	if _, err := db.Exec(`UPDATE appservice_stream_position SET stream_ordering=5`); err != nil {
 		t.Fatal(err)
 	}
+	if err := source.CheckAppserviceQueues(t.Context(), bridges); err == nil || !strings.Contains(err.Error(), "1 stranded") {
+		t.Fatalf("stranded source deliveries accepted: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO application_services_state VALUES ('bridge','down')`); err != nil {
+		t.Fatal(err)
+	}
 	if err := source.CheckAppserviceQueues(t.Context(), bridges); err == nil || !strings.Contains(err.Error(), "undelivered") {
 		t.Fatalf("unacknowledged source deliveries accepted: %v", err)
 	}
-	if _, err := db.Exec(`DELETE FROM application_services_txns`); err != nil {
+	if _, err := db.Exec(`DELETE FROM application_services_txns WHERE txn_id=1`); err != nil {
 		t.Fatal(err)
 	}
 	if err := source.CheckAppserviceQueues(t.Context(), bridges); err != nil {
