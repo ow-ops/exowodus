@@ -10,6 +10,7 @@ import (
 
 	"exowodus/internal/archive"
 	"exowodus/internal/mx"
+	"exowodus/internal/progress"
 
 	"maunium.net/go/mautrix"
 )
@@ -103,10 +104,11 @@ func (im *Importer) CheckDestination(ctx context.Context, users []*archive.User)
 		return fmt.Errorf("%w; enable legacy login APIs before import (global.oauth.compatibility_mode=hybrid; delegated global.oauth.oidc forces exclusive mode)", errors.Join(failures...))
 	}
 	registration := false
-	for _, u := range pending {
+	for i, u := range pending {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		progress.Count(ctx, "Usernames checked", i, len(pending))
 		endpoint, err := url.Parse(im.Dest.BuildClientURL("v3", "register", "available"))
 		if err != nil {
 			return err
@@ -127,6 +129,7 @@ func (im *Importer) CheckDestination(ctx context.Context, users []*archive.User)
 		}
 		registration = registration || !mx.IsCode(err, "M_USER_IN_USE") && !(u.Guest || u.Passwordless || u.Deactivated && im.DeactivatedIDOnly)
 	}
+	progress.Count(ctx, "Usernames checked", len(pending), len(pending))
 	im.registrationNeeded = registration
 	return errors.Join(failures...)
 }

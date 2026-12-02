@@ -379,7 +379,8 @@ binary for import and proxy; existing archives do not need a new export.
 When Traefik runs on a Docker bridge network and Exowodus runs on the host,
 `127.0.0.1` points inside the Traefik container. Use the Pi's LAN address for
 the upstream. Merge this into Traefik's dynamic file configuration, replacing
-`PI_LAN_IP` and the example domain:
+`PI_LAN_IP`, the example domain and `letsencrypt` with your certificate
+resolver's name:
 
 ```yaml
 http:
@@ -389,6 +390,8 @@ http:
         - websecure
       rule: Host(`relay.example.net`)
       service: relay
+      tls:
+        certResolver: letsencrypt
   services:
     relay:
       loadBalancer:

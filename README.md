@@ -38,10 +38,19 @@ account keys and `--require-lossless` exports still fail on unresolved lookups.
 1. On a fresh Continuwuity, create **your own admin account first**: the first
    account created becomes the server admin.
 2. Issue a registration token with `!admin token issue`.
-3. Pass the admin's access token as `--to-admin-token`. It is needed for admin
-   rights, account statuses, emails, recreated rooms, devices, bridges and
-   server state. exowodus temporarily registers an `exodus` appservice through
-   the admin room and removes it when the import ends.
+3. Pass the admin's access token (not the registration token) as
+   `--to-admin-token`. Get one by logging in:
+
+   ```sh
+   curl -s -X POST http://localhost:8008/_matrix/client/v3/login \
+     -H 'Content-Type: application/json' \
+     -d '{"type":"m.login.password","identifier":{"type":"m.id.user","user":"admin"},"password":"..."}'
+   ```
+
+   It is needed for admin rights, account statuses, emails, recreated rooms,
+   devices, bridges and server state. exowodus temporarily registers an
+   `exodus` appservice through the admin room and removes it when the import
+   ends.
 
 Good to know:
 

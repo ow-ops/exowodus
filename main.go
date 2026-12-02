@@ -718,6 +718,21 @@ after replacing Synapse with Continuwuity on the same server name.`,
 			if err := im.CheckBridgePreservation(ctx, rooms, srv, relayOpts.name != ""); err != nil {
 				return importPreflightFailure(a, err)
 			}
+			var rl *relay.Relay
+			if len(rooms) > 0 && relayOpts.name != "" {
+				rl, err = startRelay(ctx, a, dst.url, relayOpts, im)
+				if err != nil {
+					return err
+				}
+				defer func() {
+					stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+					defer cancel()
+					_ = rl.Stop(stopCtx)
+				}()
+				if err := im.Admin.CheckRelay(ctx, relayOpts.name); err != nil {
+					return importPreflightFailure(a, fmt.Errorf("relay preflight: %w", err))
+				}
+			}
 			for _, b := range im.Bridges {
 				if err := b.Hold(ctx, im.Admin); err != nil {
 					return fmt.Errorf("hold appservice %s: %w", b.ID, err)
@@ -749,21 +764,6 @@ after replacing Synapse with Continuwuity on the same server name.`,
 			}
 
 			defer im.Close(context.WithoutCancel(ctx))
-			var rl *relay.Relay
-			if len(rooms) > 0 && relayOpts.name != "" {
-				rl, err = startRelay(ctx, a, dst.url, relayOpts, im)
-				if err != nil {
-					return err
-				}
-				defer func() {
-					stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-					defer cancel()
-					_ = rl.Stop(stopCtx)
-				}()
-				if err := im.Admin.CheckRelay(ctx, relayOpts.name); err != nil {
-					return importPreflightFailure(a, fmt.Errorf("relay preflight: %w", err))
-				}
-			}
 			var reports []*migrate.Report
 			var jobs []*migrate.UserJob
 			var failed int
