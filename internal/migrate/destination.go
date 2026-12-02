@@ -104,6 +104,18 @@ func (im *Importer) CheckDestination(ctx context.Context, users []*archive.User)
 	if len(failures) > 0 {
 		return fmt.Errorf("%w; enable legacy login APIs before import (global.oauth.compatibility_mode=hybrid; delegated global.oauth.oidc forces exclusive mode)", errors.Join(failures...))
 	}
+	checks, err := im.Archive.ReadUsernameChecks()
+	if err != nil {
+		return err
+	}
+	unsaved := 0
+	defer func() {
+		if unsaved > 0 {
+			if err := im.Archive.WriteUsernameChecks(checks); err != nil {
+				slog.Warn("could not save username checks", "err", err)
+			}
+		}
+	}()
 	registration := false
 	if len(pending) > 0 {
 		slog.Info("checking destination usernames", "users", len(pending))
@@ -113,25 +125,39 @@ func (im *Importer) CheckDestination(ctx context.Context, users []*archive.User)
 			return err
 		}
 		progress.Count(ctx, "Usernames checked", i, len(pending))
-		endpoint, err := url.Parse(im.Dest.BuildClientURL("v3", "register", "available"))
-		if err != nil {
-			return err
-		}
-		params := endpoint.Query()
-		params.Set("username", mx.Localpart(u.UserID))
-		endpoint.RawQuery = params.Encode()
-		err = im.checkDestinationRequest(ctx, endpoint.String(), nil)
-		switch {
-		case mx.IsCode(err, "M_INVALID_USERNAME"):
-			failures = append(failures, fmt.Errorf("destination rejects archived ID %s; its original spelling must be preserved: %w", u.UserID, err))
-		case mx.IsCode(err, "M_USER_IN_USE"):
-			// Existing accounts still need authenticated ownership during login.
-		case err != nil:
-			if !mx.IsCode(err, "M_EXCLUSIVE") {
+		result, ok := checks[u.UserID]
+		if !ok {
+			endpoint, err := url.Parse(im.Dest.BuildClientURL("v3", "register", "available"))
+			if err != nil {
+				return err
+			}
+			params := endpoint.Query()
+			params.Set("username", mx.Localpart(u.UserID))
+			endpoint.RawQuery = params.Encode()
+			err = im.checkDestinationRequest(ctx, endpoint.String(), nil)
+			switch {
+			case err == nil:
+				result = "available"
+			case mx.IsCode(err, "M_INVALID_USERNAME"):
+				failures = append(failures, fmt.Errorf("destination rejects archived ID %s; its original spelling must be preserved: %w", u.UserID, err))
+				continue
+			case mx.IsCode(err, "M_USER_IN_USE"):
+				// Existing accounts still need authenticated ownership during login.
+				result = "M_USER_IN_USE"
+			case mx.IsCode(err, "M_EXCLUSIVE"):
+				result = "M_EXCLUSIVE"
+			default:
 				return fmt.Errorf("check destination username %s: %w", u.UserID, err)
 			}
+			checks[u.UserID] = result
+			if unsaved++; unsaved >= 100 {
+				if err := im.Archive.WriteUsernameChecks(checks); err != nil {
+					return err
+				}
+				unsaved = 0
+			}
 		}
-		registration = registration || !mx.IsCode(err, "M_USER_IN_USE") && !(u.Guest || u.Passwordless || u.Deactivated && im.DeactivatedIDOnly)
+		registration = registration || result != "M_USER_IN_USE" && !(u.Guest || u.Passwordless || u.Deactivated && im.DeactivatedIDOnly)
 	}
 	progress.Count(ctx, "Usernames checked", len(pending), len(pending))
 	im.registrationNeeded = registration

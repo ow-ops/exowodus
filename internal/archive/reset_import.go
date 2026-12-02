@@ -10,7 +10,7 @@ import (
 
 // Written by import, finish and the proxy; export data is not touched.
 var (
-	importFiles     = []string{"sessions.json", "passwords.json", "server-import.json", "credentials.csv", "import-report.json", "continuwuity-signing-key-backup.txt", "continuwuity-old-verify-key.toml"}
+	importFiles     = []string{"sessions.json", "passwords.json", "server-import.json", "credentials.csv", "import-report.json", "continuwuity-signing-key-backup.txt", "continuwuity-old-verify-key.toml", "username-checks.json"}
 	importItemFiles = []string{"import.json", "import-report.json", "migration-session.json", "password-restored.json"}
 )
 

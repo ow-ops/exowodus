@@ -331,6 +331,20 @@ func (a *Archive) ReadImportState(userID string) (*ImportState, error) {
 	return s, nil
 }
 
+// ReadUsernameChecks returns saved destination username results by user ID.
+func (a *Archive) ReadUsernameChecks() (map[string]string, error) {
+	checks := map[string]string{}
+	err := readJSON(filepath.Join(a.Dir, "username-checks.json"), &checks)
+	if errors.Is(err, fs.ErrNotExist) {
+		return checks, nil
+	}
+	return checks, err
+}
+
+func (a *Archive) WriteUsernameChecks(checks map[string]string) error {
+	return writeJSON(filepath.Join(a.Dir, "username-checks.json"), checks)
+}
+
 func (a *Archive) WriteImportState(userID string, s *ImportState) error {
 	return writeJSONFile(filepath.Join(a.UserDir(userID), "import.json"), s, true)
 }

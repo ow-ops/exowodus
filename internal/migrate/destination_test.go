@@ -85,6 +85,18 @@ func TestDestinationPreflight(t *testing.T) {
 			if tc.name == "ready" && (posts != 1 || names != 2) {
 				t.Fatalf("probes=%d names=%d", posts, names)
 			}
+			if tc.name == "ready" {
+				if err := im.CheckDestination(t.Context(), users); err != nil || names != 2 || !im.registrationNeeded {
+					t.Fatalf("rerun preflight=%v names=%d registration=%v", err, names, im.registrationNeeded)
+				}
+			}
+			if tc.invalid {
+				before := names
+				_ = im.CheckDestination(t.Context(), users)
+				if names != before+2 {
+					t.Fatal("rejected usernames were cached")
+				}
+			}
 			if strings.Contains(tc.failure, "login") && posts != 0 {
 				t.Fatal("registration reached after failed login discovery")
 			}
