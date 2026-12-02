@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -104,6 +105,9 @@ func (im *Importer) CheckDestination(ctx context.Context, users []*archive.User)
 		return fmt.Errorf("%w; enable legacy login APIs before import (global.oauth.compatibility_mode=hybrid; delegated global.oauth.oidc forces exclusive mode)", errors.Join(failures...))
 	}
 	registration := false
+	if len(pending) > 0 {
+		slog.Info("checking destination usernames", "users", len(pending))
+	}
 	for i, u := range pending {
 		if err := ctx.Err(); err != nil {
 			return err
