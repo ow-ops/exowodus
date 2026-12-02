@@ -462,7 +462,26 @@ func (rl *Relay) handler() http.Handler {
 		writeJSON(w, map[string]any{"displayname": "exowodus"})
 	})
 	mux.Handle("/_matrix/federation/", rl.auth.AuthenticateMiddleware(rl.onlyPeer(fed)))
-	return mux
+	return logRequests(mux)
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		slog.Debug("relay request", "method", r.Method, "path", r.URL.Path, "status", sw.status, "duration", time.Since(start))
+	})
 }
 
 // onlyPeer rejects other servers: the relay serves private room history.
@@ -701,9 +720,19 @@ func (rl *Relay) state(w http.ResponseWriter, r *http.Request) {
 func (rl *Relay) eventAuth(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("eventID")
 	rl.withRoom(w, r, func(rm *room) (any, error) {
-		chain, err := rm.pdus(rm.authChain([]string{eventID}))
+		ids := rm.authChain([]string{eventID})
+		chain, err := rm.pdus(ids)
 		if err != nil {
 			return nil, err
+		}
+		if _, ok := rm.events[eventID]; !ok || len(chain) < len(ids) {
+			var missing []string
+			for _, eid := range ids {
+				if _, ok := rm.events[eid]; !ok {
+					missing = append(missing, eid)
+				}
+			}
+			slog.Debug("relay auth chain incomplete", "room", rm.id, "event", eventID, "known", ok, "missing", missing)
 		}
 		return federation.RespGetEventAuthChain{AuthChain: chain}, nil
 	})
