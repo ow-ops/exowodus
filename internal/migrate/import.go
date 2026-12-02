@@ -980,7 +980,7 @@ func (im *Importer) login(ctx context.Context, u *archive.User) (*mautrix.Client
 	}
 	c, err := mx.RegisterDevice(ctx, im.registrationClient(), localpart, password, im.RegistrationToken, migration.DeviceID)
 	if mx.IsCode(err, "M_USER_IN_USE") {
-		return nil, "", fmt.Errorf("%s already exists on the destination; pass its password or access token", localpart)
+		return nil, "", fmt.Errorf("%s already exists on the destination; run exowodus recover-login --user %s with its destination password, then rerun import", localpart, u.UserID)
 	}
 	if err != nil {
 		return nil, "", err
