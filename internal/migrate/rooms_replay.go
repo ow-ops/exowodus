@@ -787,7 +787,7 @@ func (im *Importer) ReplayRooms(ctx context.Context, rooms []*archive.ArchivedRo
 		}
 		rep := &RoomReport{RoomID: room.RoomID}
 		reports = append(reports, rep)
-		if im.bridgePreservation || len(im.Bridges) > 0 {
+		if (im.bridgePreservation || len(im.Bridges) > 0) && !im.replayableLocalRoom(ctx, room) {
 			rep.fail("bridge_preservation", room.RoomID, errors.New("appservice history must retain its original event IDs; replay is disabled"))
 			im.roomFailures[room.RoomID] = true
 			continue

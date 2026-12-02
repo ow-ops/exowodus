@@ -47,6 +47,8 @@ type Importer struct {
 	Appservice         *Appservice
 	Bridges            []*Bridge
 	bridgePreservation bool
+	archivedBridges    []*Bridge
+	localRooms         map[string]bool
 
 	sessions                     map[string]destAccount
 	media                        map[string]string

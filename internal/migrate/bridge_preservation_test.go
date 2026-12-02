@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -103,5 +104,95 @@ func TestSynapseBridgeSourceMustDrain(t *testing.T) {
 	}
 	if err := source.CheckAppserviceQueues(t.Context(), bridges); err == nil {
 		t.Fatal("unknown queue state accepted")
+	}
+}
+
+func TestReplayableLocalRoom(t *testing.T) {
+	create := func(federate string) json.RawMessage {
+		return json.RawMessage(`{"type":"m.room.create","state_key":"","content":{` + federate + `}}`)
+	}
+	member := func(user string) json.RawMessage {
+		return json.RawMessage(`{"type":"m.room.member","state_key":"` + user + `","content":{"membership":"leave"}}`)
+	}
+	for _, tc := range []struct {
+		name     string
+		state    []json.RawMessage
+		lossless bool
+		want     bool
+	}{
+		{name: "local only", state: []json.RawMessage{create(`"m.federate":false`), member("@alice:example.org")}, want: true},
+		{name: "federated", state: []json.RawMessage{create(``), member("@alice:example.org")}},
+		{name: "bridge puppet", state: []json.RawMessage{create(`"m.federate":false`), member("@puppet_bob:example.org")}},
+		{name: "bridge bot", state: []json.RawMessage{create(`"m.federate":false`), member("@puppet_bot:example.org")}},
+		{name: "lossless", state: []json.RawMessage{create(`"m.federate":false`)}, lossless: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := archive.Create(t.TempDir(), "example.org")
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := parseBridge([]byte(testBridgeRegistration), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.WriteRoom(&archive.ArchivedRoom{RoomID: "!local:example.org", State: tc.state}); err != nil {
+				t.Fatal(err)
+			}
+			im := &Importer{Archive: a, RequireLossless: tc.lossless, archivedBridges: []*Bridge{b}}
+			if got := im.replayableLocalRoom(t.Context(), &archive.ArchivedRoom{RoomID: "!local:example.org"}); got != tc.want {
+				t.Fatalf("replayable = %v", got)
+			}
+		})
+	}
+}
+
+func TestBridgePreservationAllowsReplayedLocalRoom(t *testing.T) {
+	a, err := archive.Create(t.TempDir(), "example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := parseBridge([]byte(testBridgeRegistration), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := &Importer{Archive: a, Admin: &ContinuwuityAdmin{bot: "@conduit:example.org"}, Bridges: []*Bridge{b}}
+	srv := &archive.Server{BridgeQueuesDrained: true, AppserviceRegistrations: []string{testBridgeRegistration}}
+	room := &archive.ArchivedRoom{RoomID: "!local:example.org", Version: "10", State: []json.RawMessage{
+		json.RawMessage(`{"type":"m.room.create","state_key":"","content":{"m.federate":false}}`),
+	}}
+	if err := a.WriteRoomState(room.RoomID, &archive.RoomImportState{NewRoomID: "!replacement:example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := im.CheckBridgePreservation(t.Context(), []*archive.ArchivedRoom{room}, srv, false); err != nil {
+		t.Fatalf("replayed local room blocked a rerun: %v", err)
+	}
+}
+
+func TestLocalRoomSkipsRelayAndBridgeReplayBlock(t *testing.T) {
+	a, err := archive.Create(t.TempDir(), "example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := parseBridge([]byte(testBridgeRegistration), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WriteRoom(&archive.ArchivedRoom{RoomID: "!local:example.org", Version: "10", State: []json.RawMessage{
+		json.RawMessage(`{"type":"m.room.create","state_key":"","content":{"m.federate":false}}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	room := &archive.ArchivedRoom{RoomID: "!local:example.org", Version: "10"}
+	im := &Importer{Archive: a, Appservice: &Appservice{}, Bridges: []*Bridge{b}, bridgePreservation: true}
+	reports, rest := im.RelayRooms(t.Context(), []*archive.ArchivedRoom{room}, nil)
+	if len(reports) != 0 || len(rest) != 1 || rest[0] != room {
+		t.Fatalf("local room was not handed to replay: reports=%+v rest=%v", reports, rest)
+	}
+	for _, rep := range im.ReplayRooms(t.Context(), rest) {
+		for _, f := range rep.Failures {
+			if f.Step == "bridge_preservation" {
+				t.Fatalf("bridge preservation blocked a local room: %+v", f)
+			}
+		}
 	}
 }

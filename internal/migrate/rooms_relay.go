@@ -62,6 +62,11 @@ func (im *Importer) RelayRooms(ctx context.Context, rooms []*archive.ArchivedRoo
 			reports = append(reports, rep)
 			continue
 		}
+		if im.replayableLocalRoom(ctx, room) {
+			slog.Info("room disables federation; replaying it", "room", room.RoomID)
+			rest = append(rest, room)
+			continue
+		}
 		err := rl.AddRoomFile(room.RoomID, room.Version, im.Archive.RoomPDUsPath(room.RoomID))
 		if errors.Is(err, fs.ErrNotExist) {
 			if im.RequireLossless || im.bridgePreservation || len(im.Bridges) > 0 {

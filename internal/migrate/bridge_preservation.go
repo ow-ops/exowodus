@@ -3,8 +3,10 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"exowodus/internal/archive"
@@ -33,8 +35,16 @@ func (im *Importer) CheckBridgePreservation(ctx context.Context, rooms []*archiv
 			return fmt.Errorf("appservice %s does not match an exported registration; export it with the source delivery queue checks", b.ID)
 		}
 	}
+	im.archivedBridges = nil
+	for _, raw := range server.AppserviceRegistrations {
+		b, err := parseBridge([]byte(raw), nil)
+		if err != nil {
+			return err
+		}
+		im.archivedBridges = append(im.archivedBridges, b)
+	}
 	for _, room := range rooms {
-		if im.Archive.IsRoomSkipped(room.RoomID) || room.ArchiveOnly {
+		if im.Archive.IsRoomSkipped(room.RoomID) || room.ArchiveOnly || im.replayableLocalRoom(ctx, room) {
 			continue
 		}
 		state, err := im.Archive.ReadRoomState(room.RoomID)
@@ -64,6 +74,59 @@ func (im *Importer) CheckBridgePreservation(ctx context.Context, rooms []*archiv
 		}
 	}
 	return nil
+}
+
+// replayableLocalRoom reports whether a room that disables federation can be
+// replayed: the relay cannot join it, and no bridge depends on its event IDs.
+func (im *Importer) replayableLocalRoom(ctx context.Context, room *archive.ArchivedRoom) (ok bool) {
+	if im.RequireLossless {
+		return false
+	}
+	if ok, seen := im.localRooms[room.RoomID]; seen {
+		return ok
+	}
+	if im.localRooms == nil {
+		im.localRooms = map[string]bool{}
+	}
+	defer func() { im.localRooms[room.RoomID] = ok }()
+	state := im.Archive.RoomStateIter(ctx, room.RoomID)
+	if room.State != nil {
+		state = roomEventSequence(room.State)
+	}
+	var members []string
+	for raw, err := range state {
+		if err != nil {
+			return false
+		}
+		var ev struct {
+			Type     string  `json:"type"`
+			StateKey *string `json:"state_key"`
+			Content  struct {
+				Federate *bool `json:"m.federate"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(raw, &ev) != nil || ev.StateKey == nil {
+			continue
+		}
+		switch ev.Type {
+		case "m.room.create":
+			if ev.Content.Federate == nil || *ev.Content.Federate {
+				return false
+			}
+			ok = true
+		case "m.room.member":
+			members = append(members, *ev.StateKey)
+		}
+	}
+	for _, b := range append(slices.Clip(im.Bridges), im.archivedBridges...) {
+		sender := "@" + b.sender + ":" + im.Archive.Manifest.ServerName
+		for _, member := range members {
+			if member == sender || b.owns(member) {
+				return false
+			}
+		}
+	}
+	return ok
 }
 
 // CheckAppserviceQueues prevents discarding undelivered source messages as

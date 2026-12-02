@@ -464,7 +464,9 @@ them to Continuwuity directly; they then appear before the create event in the
 room's timeline.
 
 Rooms with a version before 3, or whose event IDs cannot be recomputed from the
-exported events, fall back to replay.
+exported events, fall back to replay. So do rooms with federation disabled,
+which the relay cannot join, unless an appservice account is a member or
+`--require-lossless` is set. Replay gives them new room and event IDs.
 
 ### Rooms without local members
 
