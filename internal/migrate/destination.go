@@ -87,7 +87,7 @@ func (im *Importer) CheckDestination(ctx context.Context, users []*archive.User)
 			Type string `json:"type"`
 		} `json:"flows"`
 	}
-	if err := im.checkDestinationRequest(ctx, im.Dest.BuildClientURL("v3", "login"), &login); err != nil {
+	if err := im.checkDestinationRequest(ctx, im.Dest, im.Dest.BuildClientURL("v3", "login"), &login); err != nil {
 		return fmt.Errorf("destination login discovery failed: %w; Exowodus requires legacy login APIs; check global.oauth.compatibility_mode and delegated OIDC settings", err)
 	}
 	types := map[string]bool{}
@@ -117,6 +117,10 @@ func (im *Importer) CheckDestination(ctx context.Context, users []*archive.User)
 		}
 	}()
 	registration := false
+	checker := im.Dest
+	if im.Admin != nil {
+		checker = im.Admin.client
+	}
 	if len(pending) > 0 {
 		slog.Info("checking destination usernames", "users", len(pending))
 	}
@@ -134,7 +138,7 @@ func (im *Importer) CheckDestination(ctx context.Context, users []*archive.User)
 			params := endpoint.Query()
 			params.Set("username", mx.Localpart(u.UserID))
 			endpoint.RawQuery = params.Encode()
-			err = im.checkDestinationRequest(ctx, endpoint.String(), nil)
+			err = im.checkDestinationRequest(ctx, checker, endpoint.String(), nil)
 			switch {
 			case err == nil:
 				result = "available"
@@ -185,9 +189,9 @@ func (im *Importer) CheckRegistration(ctx context.Context) error {
 	return nil
 }
 
-func (im *Importer) checkDestinationRequest(ctx context.Context, endpoint string, response any) error {
+func (im *Importer) checkDestinationRequest(ctx context.Context, client *mautrix.Client, endpoint string, response any) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	_, err := im.Dest.MakeRequest(ctx, http.MethodGet, endpoint, nil, response)
+	_, err := client.MakeRequest(ctx, http.MethodGet, endpoint, nil, response)
 	return err
 }

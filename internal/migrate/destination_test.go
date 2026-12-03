@@ -32,6 +32,9 @@ func TestDestinationPreflight(t *testing.T) {
 					fmt.Fprintf(w, `{"flows":%s}`, tc.flows)
 				case strings.HasSuffix(r.URL.Path, "/register/available"):
 					names++
+					if r.Header.Get("Authorization") != "Bearer admin-token" {
+						t.Error("username check is unauthenticated and rate limited")
+					}
 					if tc.invalid {
 						w.WriteHeader(400)
 						_, _ = w.Write([]byte(`{"errcode":"M_INVALID_USERNAME","error":"uppercase rejected"}`))
