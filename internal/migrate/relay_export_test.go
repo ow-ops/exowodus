@@ -30,7 +30,7 @@ func TestStoredEventReferenceHashes(t *testing.T) {
 				t.Fatal("verification changed the stored PDU")
 			}
 			changed := json.RawMessage(strings.Replace(tc.raw, "123456789", "123456790", 1))
-			if failures := checkEventIDs([]relay.EventJSON{{EventID: tc.eventID, PDU: changed}}, tc.version); failures != 1 {
+			if checkEventID(relay.EventJSON{EventID: tc.eventID, PDU: changed}, tc.version) == nil {
 				t.Fatal("changed signed fields were accepted")
 			}
 		})

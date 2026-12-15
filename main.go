@@ -1308,7 +1308,7 @@ dispatch:
 
 // needsAppservice reports whether the import must act as other users.
 func needsAppservice(users []*archive.User, rooms []*archive.ArchivedRoom, srv *archive.Server) bool {
-	if slices.ContainsFunc(rooms, func(r *archive.ArchivedRoom) bool { return !r.ArchiveOnly }) || (srv != nil && len(srv.Reports)+len(srv.ToDevice) > 0) {
+	if slices.ContainsFunc(rooms, func(r *archive.ArchivedRoom) bool { return !r.ArchiveOnly }) || (srv != nil && len(srv.Reports)+srv.ToDeviceCount() > 0) {
 		return true
 	}
 	return slices.ContainsFunc(users, func(u *archive.User) bool {

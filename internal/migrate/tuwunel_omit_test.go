@@ -185,8 +185,13 @@ func TestCheckpointDummyOmissionAndResume(t *testing.T) {
 		t.Fatalf("remaining history changed: %v", err)
 	}
 	var pdus relay.RoomData
-	if ok, err := a.ReadRoomPDUs(roomID, &pdus); err != nil || !ok || len(pdus.Events) != len(timeline) || checkEventIDs(pdus.Events, "11") != 0 {
+	if ok, err := a.ReadRoomPDUs(roomID, &pdus); err != nil || !ok || len(pdus.Events) != len(timeline) {
 		t.Fatalf("remaining PDUs: %v", err)
+	}
+	for _, p := range pdus.Events {
+		if err := checkEventID(p, "11"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, ok := pdus.OmittedParents["$invalid"]; !ok {
 		t.Fatal("omission links missing")

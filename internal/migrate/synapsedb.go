@@ -4,9 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +21,9 @@ import (
 	"exowodus/internal/archive"
 	"exowodus/internal/relay"
 )
+
+// errStop ends a row scan when the consumer stops iterating.
+var errStop = errors.New("iteration stopped")
 
 // SynapseDB reads what no Synapse API exposes.
 type SynapseDB struct {
@@ -151,63 +159,14 @@ func (d *SynapseDB) deviceKeys(ctx context.Context, query, userID string) (map[s
 	return keys, err
 }
 
-// RoomRelayData returns non-rejected events oldest first, with Synapse's
-// resolved state after each.
+// RoomRelayData returns the room's extremities and current state. Events and
+// state groups are streamed by RoomEvents and synapseRoomExport.
 func (d *SynapseDB) RoomRelayData(ctx context.Context, roomID string) (*relay.RoomData, error) {
-	data := &relay.RoomData{EventGroups: map[string]int64{}, Groups: map[int64]relay.Group{}, CurrentState: map[string]string{}}
+	data := &relay.RoomData{CurrentState: map[string]string{}}
 	queries := []struct {
 		query string
 		scan  func(*sql.Rows) error
 	}{
-		{`SELECT j.event_id, j.json FROM event_json j
-			JOIN events e ON e.event_id = j.event_id
-			LEFT JOIN rejections r ON r.event_id = j.event_id
-			WHERE j.room_id = $1 AND r.event_id IS NULL AND e.rejection_reason IS NULL
-			ORDER BY e.topological_ordering, e.stream_ordering`,
-			func(rows *sql.Rows) error {
-				var eventID, raw string
-				if err := rows.Scan(&eventID, &raw); err != nil {
-					return err
-				}
-				data.Events = append(data.Events, relay.EventJSON{EventID: eventID, PDU: json.RawMessage(raw)})
-				return nil
-			}},
-		{`SELECT s.event_id, s.state_group FROM event_to_state_groups s JOIN events e ON e.event_id = s.event_id WHERE e.room_id = $1`,
-			func(rows *sql.Rows) error {
-				var eventID string
-				var g int64
-				if err := rows.Scan(&eventID, &g); err != nil {
-					return err
-				}
-				data.EventGroups[eventID] = g
-				return nil
-			}},
-		{`SELECT state_group, type, state_key, event_id FROM state_groups_state WHERE room_id = $1`,
-			func(rows *sql.Rows) error {
-				var g int64
-				var typ, key, eventID string
-				if err := rows.Scan(&g, &typ, &key, &eventID); err != nil {
-					return err
-				}
-				grp := data.Groups[g]
-				if grp.State == nil {
-					grp.State = map[string]string{}
-				}
-				grp.State[relay.StateKey(typ, key)] = eventID
-				data.Groups[g] = grp
-				return nil
-			}},
-		{`SELECT e.state_group, e.prev_state_group FROM state_group_edges e JOIN state_groups g ON g.id = e.state_group WHERE g.room_id = $1`,
-			func(rows *sql.Rows) error {
-				var g, prev int64
-				if err := rows.Scan(&g, &prev); err != nil {
-					return err
-				}
-				grp := data.Groups[g]
-				grp.Prev = prev
-				data.Groups[g] = grp
-				return nil
-			}},
 		{`SELECT event_id FROM event_forward_extremities WHERE room_id = $1`,
 			func(rows *sql.Rows) error {
 				var eventID string
@@ -233,6 +192,121 @@ func (d *SynapseDB) RoomRelayData(ctx context.Context, roomID string) (*relay.Ro
 		}
 	}
 	return data, nil
+}
+
+// RoomEvents yields non-rejected events oldest first.
+func (d *SynapseDB) RoomEvents(ctx context.Context, roomID string) iter.Seq2[relay.EventJSON, error] {
+	return func(yield func(relay.EventJSON, error) bool) {
+		err := d.eachRow(ctx, `SELECT j.event_id, j.json FROM event_json j
+			JOIN events e ON e.event_id = j.event_id
+			LEFT JOIN rejections r ON r.event_id = j.event_id
+			WHERE j.room_id = $1 AND r.event_id IS NULL AND e.rejection_reason IS NULL
+			ORDER BY e.topological_ordering, e.stream_ordering`,
+			func(rows *sql.Rows) error {
+				var ev relay.EventJSON
+				if err := rows.Scan(&ev.EventID, (*[]byte)(&ev.PDU)); err != nil {
+					return err
+				}
+				if !yield(ev, nil) {
+					return errStop
+				}
+				return nil
+			}, roomID)
+		if err != nil && !errors.Is(err, errStop) {
+			yield(relay.EventJSON{}, fmt.Errorf("room %s: %w", roomID, err))
+		}
+	}
+}
+
+type synapseRoomExport struct {
+	*relay.RoomData
+	Events      tuwunelEventStream `json:"events"`
+	EventGroups synapseEventGroups `json:"event_groups"`
+	Groups      synapseGroups      `json:"groups"`
+}
+
+type synapseEventGroups struct {
+	ctx    context.Context
+	db     *SynapseDB
+	roomID string
+}
+
+func (g synapseEventGroups) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
+	}
+	err := g.db.eachRow(g.ctx, `SELECT s.event_id, s.state_group FROM event_to_state_groups s JOIN events e ON e.event_id = s.event_id WHERE e.room_id = $1`,
+		func(rows *sql.Rows) error {
+			var eventID string
+			var group int64
+			if err := rows.Scan(&eventID, &group); err != nil {
+				return err
+			}
+			if err := enc.WriteToken(jsontext.String(eventID)); err != nil {
+				return err
+			}
+			return enc.WriteToken(jsontext.Int(group))
+		}, g.roomID)
+	if err != nil {
+		return fmt.Errorf("room %s: %w", g.roomID, err)
+	}
+	return enc.WriteToken(jsontext.EndObject)
+}
+
+// synapseGroups holds one state group in memory at a time.
+type synapseGroups synapseEventGroups
+
+func (g synapseGroups) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
+	}
+	var id int64
+	var group *relay.Group
+	flush := func() error {
+		if group == nil {
+			return nil
+		}
+		if err := enc.WriteToken(jsontext.String(strconv.FormatInt(id, 10))); err != nil {
+			return err
+		}
+		return jsonv2.MarshalEncode(enc, group)
+	}
+	err := g.db.eachRow(g.ctx, `SELECT g.id, e.prev_state_group, s.type, s.state_key, s.event_id FROM state_groups g
+		LEFT JOIN state_group_edges e ON e.state_group = g.id
+		LEFT JOIN state_groups_state s ON s.state_group = g.id
+		WHERE g.room_id = $1 AND (e.state_group IS NOT NULL OR s.state_group IS NOT NULL)
+		ORDER BY g.id`,
+		func(rows *sql.Rows) error {
+			var gid int64
+			var prev sql.NullInt64
+			var typ, key, eventID sql.NullString
+			if err := rows.Scan(&gid, &prev, &typ, &key, &eventID); err != nil {
+				return err
+			}
+			if group == nil || gid != id {
+				if err := flush(); err != nil {
+					return err
+				}
+				id, group = gid, &relay.Group{}
+			}
+			if prev.Valid {
+				group.Prev = prev.Int64
+			}
+			if typ.Valid {
+				if group.State == nil {
+					group.State = map[string]string{}
+				}
+				group.State[relay.StateKey(typ.String, key.String)] = eventID.String
+			}
+			return nil
+		}, g.roomID)
+	if err == nil {
+		err = flush()
+	}
+	if err != nil {
+		return fmt.Errorf("room %s: %w", g.roomID, err)
+	}
+	return enc.WriteToken(jsontext.EndObject)
 }
 
 // ServerKeys returns the key responses Synapse cached for other servers.
@@ -323,8 +397,15 @@ func missingTable(err error) bool {
 }
 
 // ToDevice includes messages queued for remote servers.
-func (d *SynapseDB) ToDevice(ctx context.Context) ([]archive.ToDevice, error) {
-	var out []archive.ToDevice
+func (d *SynapseDB) ToDevice(ctx context.Context) iter.Seq2[archive.ToDevice, error] {
+	return func(yield func(archive.ToDevice, error) bool) {
+		if err := d.toDevice(ctx, yield); err != nil && !errors.Is(err, errStop) {
+			yield(archive.ToDevice{}, err)
+		}
+	}
+}
+
+func (d *SynapseDB) toDevice(ctx context.Context, yield func(archive.ToDevice, error) bool) error {
 	err := d.eachRow(ctx, `SELECT stream_id, user_id, device_id, message_json FROM device_inbox ORDER BY stream_id`, func(rows *sql.Rows) error {
 		var stream int64
 		var raw string
@@ -342,11 +423,13 @@ func (d *SynapseDB) ToDevice(ctx context.Context) ([]archive.ToDevice, error) {
 		}
 		m.Key = fmt.Sprintf("inbox/%d/%s/%s", stream, m.Recipient, m.DeviceID)
 		m.Sender, m.Type, m.Content = msg.Sender, msg.Type, msg.Content
-		out = append(out, m)
+		if !yield(m, nil) {
+			return errStop
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("device inbox: %w", err)
+		return fmt.Errorf("device inbox: %w", err)
 	}
 	err = d.eachRow(ctx, `SELECT stream_id, destination, messages_json FROM device_federation_outbox ORDER BY stream_id`, func(rows *sql.Rows) error {
 		var stream int64
@@ -364,17 +447,19 @@ func (d *SynapseDB) ToDevice(ctx context.Context) ([]archive.ToDevice, error) {
 		}
 		for _, user := range slices.Sorted(maps.Keys(edu.Messages)) {
 			for _, device := range slices.Sorted(maps.Keys(edu.Messages[user])) {
-				out = append(out, archive.ToDevice{
+				if !yield(archive.ToDevice{
 					Key:    fmt.Sprintf("outbox/%s/%d/%s/%s", dest, stream, user, device),
 					Sender: edu.Sender, Type: edu.Type, Recipient: user, DeviceID: device,
 					Content: edu.Messages[user][device],
-				})
+				}, nil) {
+					return errStop
+				}
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("device outbox: %w", err)
+		return fmt.Errorf("device outbox: %w", err)
 	}
-	return out, nil
+	return nil
 }

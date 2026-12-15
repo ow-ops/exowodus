@@ -138,7 +138,7 @@ func New(a *archive.Archive, upstream *url.URL, pepper string, macaroonKey []byt
 	if serverData != nil {
 		p.addMedia(a.Dir, serverData.Media)
 		if upstream != nil && p.destServer == p.serverName {
-			if err := p.loadInboxes(serverData.ToDevice); err != nil {
+			if err := p.loadInboxes(a.ToDeviceIter(serverData)); err != nil {
 				return nil, err
 			}
 		}

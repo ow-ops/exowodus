@@ -243,17 +243,12 @@ func (e *Exporter) ExportRoom(ctx context.Context, roomID string, known map[stri
 	log.Info("exported room history", "events", count)
 
 	if e.DB != nil {
-		data, err := e.DB.RoomRelayData(ctx, roomID)
+		mismatched, err := e.writeSynapseRoomPDUs(ctx, roomID, room.Version)
 		if err != nil {
 			return err
 		}
-		if err := redactPDUs(data.Events, e.Archive.RoomEventsIter(roomID), room.Version); err != nil {
-			return err
-		}
-		if mismatched := checkEventIDs(data.Events, room.Version); mismatched > 0 {
+		if mismatched > 0 {
 			log.Warn("some event IDs could not be recomputed; the relay will not be used for this room", "count", mismatched)
-		} else if err := e.Archive.WriteRoomPDUs(roomID, data); err != nil {
-			return err
 		}
 	}
 	if checkpoint != nil {

@@ -207,7 +207,11 @@ func (im *Importer) CheckLosslessImportContext(ctx context.Context, users []*arc
 			}
 			failures = append(failures, errors.New(limitation))
 		}
-		for _, message := range server.ToDevice {
+		for message, err := range im.Archive.ToDeviceIter(server) {
+			if err != nil {
+				failures = append(failures, err)
+				break
+			}
 			if !strings.HasSuffix(message.Sender, ":"+im.Archive.Manifest.ServerName) {
 				if err := archive.ValidateProxyInboxMessage(message, im.Archive.Manifest.ServerName); err != nil {
 					failures = append(failures, err)

@@ -81,7 +81,7 @@ func TestRemoteToDeviceMessagesRetainedForProxy(t *testing.T) {
 	}
 	state := &archive.ServerImportState{ToDevice: map[string]bool{}}
 	var failures []Failure
-	notes := im.deliverToDevice(t.Context(), srv.ToDevice, state, &failures)
+	notes := im.deliverToDevice(t.Context(), srv, state, &failures)
 	if len(failures) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "retained for delivery by exowodus proxy") || state.ToDevice[message.Key] {
 		t.Fatalf("remote message not retained: %v %v %+v", failures, notes, state)
 	}

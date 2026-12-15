@@ -22,7 +22,7 @@ func TestCanceledDeviceDeliveryStopsWithoutFailureFlood(t *testing.T) {
 	cancel()
 	state := &archive.ServerImportState{ToDevice: map[string]bool{}}
 	var failures []Failure
-	im.deliverToDevice(ctx, make([]archive.ToDevice, 20000), state, &failures)
+	im.deliverToDevice(ctx, &archive.Server{ToDevice: make([]archive.ToDevice, 20000)}, state, &failures)
 	if len(failures) != 1 || len(state.ToDevice) != 0 || !strings.Contains(failures[0].Error, "retained for retry") {
 		t.Fatalf("cancellation checkpoint or failure count is wrong: %d", len(failures))
 	}
@@ -87,8 +87,8 @@ func TestBridgeQueuedDeviceMessages(t *testing.T) {
 			message := archive.ToDevice{Key: "queued-bridge-key", Sender: sender, Recipient: "@alice:example.org", DeviceID: "PHONE", Type: "m.room.encrypted", Content: json.RawMessage(`{"ciphertext":"secret"}`)}
 			state := &archive.ServerImportState{ToDevice: map[string]bool{}}
 			var failures []Failure
-			im.deliverToDevice(t.Context(), []archive.ToDevice{message}, state, &failures)
-			im.deliverToDevice(t.Context(), []archive.ToDevice{message}, state, &failures)
+			im.deliverToDevice(t.Context(), &archive.Server{ToDevice: []archive.ToDevice{message}}, state, &failures)
+			im.deliverToDevice(t.Context(), &archive.Server{ToDevice: []archive.ToDevice{message}}, state, &failures)
 			if registrations != 1 || deliveries != 1 || len(failures) != 0 || !state.ToDevice[message.Key] {
 				t.Fatalf("registrations=%d deliveries=%d failures=%+v state=%+v", registrations, deliveries, failures, state)
 			}
@@ -112,7 +112,7 @@ func TestQueuedDeviceMessagesRejectUnrestoredAccounts(t *testing.T) {
 	} {
 		state := &archive.ServerImportState{ToDevice: map[string]bool{}}
 		var failures []Failure
-		im.deliverToDevice(t.Context(), []archive.ToDevice{message}, state, &failures)
+		im.deliverToDevice(t.Context(), &archive.Server{ToDevice: []archive.ToDevice{message}}, state, &failures)
 		if len(failures) != 1 || state.ToDevice[message.Key] {
 			t.Fatalf("failures=%+v state=%+v", failures, state)
 		}
@@ -176,12 +176,12 @@ func TestBridgeRecipientDevices(t *testing.T) {
 			}
 			state := &archive.ServerImportState{ToDevice: map[string]bool{}}
 			var failures []Failure
-			im.deliverToDevice(t.Context(), messages, state, &failures)
+			im.deliverToDevice(t.Context(), &archive.Server{ToDevice: messages}, state, &failures)
 			if queries != 1 || (deliveries == 2) != tc.deliver || state.ToDevice["one"] != tc.deliver || state.ToDevice["two"] != tc.deliver || (len(failures) == 0) != tc.deliver {
 				t.Fatalf("queries=%d deliveries=%d state=%+v failures=%+v", queries, deliveries, state, failures)
 			}
 			if tc.deliver {
-				im.deliverToDevice(t.Context(), messages, state, &failures)
+				im.deliverToDevice(t.Context(), &archive.Server{ToDevice: messages}, state, &failures)
 				if queries != 1 || deliveries != 2 {
 					t.Fatal("resumed import redelivered completed messages")
 				}
@@ -262,7 +262,7 @@ func TestBridgeSubscriptionCannotClaimRecipient(t *testing.T) {
 	message := archive.ToDevice{Key: "subscription", Sender: "@alice:example.org", Recipient: "@shared_123:example.org", DeviceID: "OLD"}
 	state := &archive.ServerImportState{ToDevice: map[string]bool{}}
 	var failures []Failure
-	im.deliverToDevice(t.Context(), []archive.ToDevice{message}, state, &failures)
+	im.deliverToDevice(t.Context(), &archive.Server{ToDevice: []archive.ToDevice{message}}, state, &failures)
 	if len(failures) != 1 || state.ToDevice[message.Key] || !strings.Contains(failures[0].Error, "recipient account was not restored") {
 		t.Fatalf("subscription claimed account ownership: state=%+v failures=%+v", state, failures)
 	}

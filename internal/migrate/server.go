@@ -76,9 +76,6 @@ func (e *Exporter) ExportServer(ctx context.Context) error {
 		if srv.Reports, err = e.DB.Reports(ctx); err != nil {
 			return err
 		}
-		if srv.ToDevice, err = e.DB.ToDevice(ctx); err != nil {
-			return err
-		}
 	}
 	if e.TuwunelDump != nil {
 		if err := e.TuwunelDump.addServer(srv, e.Archive.Manifest.ServerName, e.Archive.IsRoomSkipped); err != nil {
@@ -110,11 +107,26 @@ func (e *Exporter) ExportServer(ctx context.Context) error {
 		}
 		srv.BridgeQueuesDrained = true
 	}
+	messages := func(yield func(archive.ToDevice, error) bool) {
+		for _, m := range srv.ToDevice {
+			if !yield(m, nil) {
+				return
+			}
+		}
+	}
+	if e.DB != nil {
+		messages = e.DB.ToDevice(ctx)
+	}
+	count, err := e.Archive.WriteToDevice(messages)
+	if err != nil {
+		return fmt.Errorf("to-device messages: %w", err)
+	}
+	srv.ToDevice, srv.ToDeviceMessages = nil, count
 	if err := e.Archive.WriteServer(srv); err != nil {
 		return err
 	}
 	if e.Resume != nil {
-		paths := []string{filepath.Join(e.Archive.Dir, "server.json")}
+		paths := []string{filepath.Join(e.Archive.Dir, "server.json"), e.Archive.ToDevicePath()}
 		for _, media := range srv.Media {
 			paths = append(paths, filepath.Join(e.Archive.Dir, media.File))
 		}
@@ -134,7 +146,7 @@ func (im *Importer) ImportServer(ctx context.Context) ([]string, []Failure) {
 		return nil, nil
 	}
 	if im.Admin == nil {
-		if len(srv.RegistrationTokens)+len(srv.BlockedRooms)+len(srv.Reports)+len(srv.ToDevice) == 0 {
+		if len(srv.RegistrationTokens)+len(srv.BlockedRooms)+len(srv.Reports)+srv.ToDeviceCount() == 0 {
 			return nil, nil
 		}
 		return nil, []Failure{{Step: "server", Error: "registration tokens, blocked rooms, reports and to-device messages require --to-admin-token"}}
@@ -304,18 +316,18 @@ func (im *Importer) ImportServer(ctx context.Context) ([]string, []Failure) {
 			failures = append(failures, Failure{Step: "report", Target: r.Key(), Error: err.Error()})
 		}
 	}
-	notes = append(notes, im.deliverToDevice(ctx, srv.ToDevice, state, &failures)...)
+	notes = append(notes, im.deliverToDevice(ctx, srv, state, &failures)...)
 	return notes, failures
 }
 
 // Local senders use the appservice; the proxy delivers remote senders' messages.
-func (im *Importer) deliverToDevice(ctx context.Context, msgs []archive.ToDevice, state *archive.ServerImportState, failures *[]Failure) []string {
-	if len(msgs) == 0 {
+func (im *Importer) deliverToDevice(ctx context.Context, srv *archive.Server, state *archive.ServerImportState, failures *[]Failure) []string {
+	if srv.ToDeviceCount() == 0 {
 		return nil
 	}
 	server := im.Archive.Manifest.ServerName
 	if mx.ServerName(im.Admin.bot) != server {
-		return []string{fmt.Sprintf("%d undelivered to-device messages dropped: devices do not carry over to a new server name", len(msgs))}
+		return []string{fmt.Sprintf("%d undelivered to-device messages dropped: devices do not carry over to a new server name", srv.ToDeviceCount())}
 	}
 	local := func(userID string) bool { return mx.ServerName(userID) == server }
 	var remote int
@@ -324,7 +336,11 @@ func (im *Importer) deliverToDevice(ctx context.Context, msgs []archive.ToDevice
 		err     error
 	}
 	recipients := map[string]recipient{}
-	for _, m := range msgs {
+	for m, err := range im.Archive.ToDeviceIter(srv) {
+		if err != nil {
+			*failures = append(*failures, Failure{Step: "to_device", Error: err.Error()})
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			*failures = append(*failures, Failure{Step: "to_device", Error: "delivery canceled; remaining messages retained for retry: " + err.Error()})
 			break

@@ -9,6 +9,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"iter"
 	"maps"
@@ -20,7 +21,7 @@ import (
 	"time"
 )
 
-const version = 8
+const version = 9
 
 type Manifest struct {
 	SkippedRooms    map[string]string `json:"skipped_rooms,omitempty"`
@@ -636,9 +637,13 @@ type Server struct {
 	BlockedRooms       []string            `json:"blocked_rooms,omitempty"`
 	Aliases            map[string]string   `json:"aliases,omitempty"`
 	Reports            []Report            `json:"reports,omitempty"`
-	// Messages the source homeserver had not delivered yet.
-	ToDevice []ToDevice `json:"to_device,omitempty"`
+	// Messages the source homeserver had not delivered yet. Archives before
+	// version 9 store them here; later ones in to_device.jsonl.
+	ToDevice         []ToDevice `json:"to_device,omitempty"`
+	ToDeviceMessages int        `json:"to_device_messages,omitempty"`
 }
+
+func (s *Server) ToDeviceCount() int { return len(s.ToDevice) + s.ToDeviceMessages }
 
 type ToDevice struct {
 	// Key identifies the message in the import state.
@@ -674,6 +679,73 @@ type RegistrationToken struct {
 
 func (a *Archive) WriteServer(s *Server) error {
 	return writeJSON(filepath.Join(a.Dir, "server.json"), s)
+}
+
+// WriteToDevice replaces to_device.jsonl only after the iterator succeeds.
+func (a *Archive) WriteToDevice(messages iter.Seq2[ToDevice, error]) (int, error) {
+	if err := a.UpgradeFormat(); err != nil {
+		return 0, err
+	}
+	path := a.ToDevicePath()
+	f, err := os.OpenFile(path+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	w := bufio.NewWriter(f)
+	enc := json.NewEncoder(w)
+	count := 0
+	for m, err := range messages {
+		if err != nil {
+			return 0, err
+		}
+		if err := enc.Encode(m); err != nil {
+			return 0, err
+		}
+		count++
+	}
+	if err := w.Flush(); err != nil {
+		return 0, err
+	}
+	if err := f.Close(); err != nil {
+		return 0, err
+	}
+	return count, os.Rename(path+".tmp", path)
+}
+
+func (a *Archive) ToDevicePath() string { return filepath.Join(a.Dir, "to_device.jsonl") }
+
+// ToDeviceIter reads queued to-device messages one at a time.
+func (a *Archive) ToDeviceIter(s *Server) iter.Seq2[ToDevice, error] {
+	return func(yield func(ToDevice, error) bool) {
+		for _, m := range s.ToDevice {
+			if !yield(m, nil) {
+				return
+			}
+		}
+		if s.ToDeviceMessages == 0 {
+			return
+		}
+		f, err := os.Open(a.ToDevicePath())
+		if err != nil {
+			yield(ToDevice{}, err)
+			return
+		}
+		defer f.Close()
+		dec := json.NewDecoder(bufio.NewReader(f))
+		for {
+			var m ToDevice
+			if err := dec.Decode(&m); errors.Is(err, io.EOF) {
+				return
+			} else if err != nil {
+				yield(ToDevice{}, err)
+				return
+			}
+			if !yield(m, nil) {
+				return
+			}
+		}
+	}
 }
 
 // ReadServer returns nil when no server state was exported.

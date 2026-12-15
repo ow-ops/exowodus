@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -14,16 +15,6 @@ import (
 
 	"exowodus/internal/relay"
 )
-
-func checkEventIDs(pdus []relay.EventJSON, roomVersion string) int {
-	var mismatched int
-	for _, p := range pdus {
-		if err := checkEventID(p, roomVersion); err != nil {
-			mismatched++
-		}
-	}
-	return mismatched
-}
 
 type eventIDMismatchError struct {
 	calculated, stored, eventType, version string
@@ -66,35 +57,73 @@ func checkEventID(p relay.EventJSON, roomVersion string) error {
 	return nil
 }
 
-// redactPDUs applies redactions Synapse has not purged yet. Signatures cover
-// the redacted form, so they stay valid.
-func redactPDUs(pdus []relay.EventJSON, events iter.Seq2[json.RawMessage, error], roomVersion string) error {
-	if !relay.SupportsVersion(roomVersion) {
-		return nil
+// writeSynapseRoomPDUs streams the room's events from Synapse into the archive.
+// When some event IDs cannot be recomputed, it writes nothing and returns their count.
+func (e *Exporter) writeSynapseRoomPDUs(ctx context.Context, roomID, roomVersion string) (int, error) {
+	data, err := e.DB.RoomRelayData(ctx, roomID)
+	if err != nil {
+		return 0, err
 	}
+	redacted, err := redactedEventIDs(e.Archive.RoomEventsIter(roomID))
+	if err != nil {
+		return 0, err
+	}
+	var mismatched int
+	errMismatch := errors.New("event IDs could not be recomputed")
+	events := func(yield func(relay.EventJSON, error) bool) {
+		for p, err := range e.DB.RoomEvents(ctx, roomID) {
+			if err == nil && redacted[p.EventID] {
+				p.PDU, err = redactPDU(p.PDU, roomVersion)
+			}
+			if err != nil {
+				yield(relay.EventJSON{}, err)
+				return
+			}
+			if checkEventID(p, roomVersion) != nil {
+				mismatched++
+				continue
+			}
+			if mismatched == 0 && !yield(p, nil) {
+				return
+			}
+		}
+		if mismatched > 0 {
+			yield(relay.EventJSON{}, errMismatch)
+		}
+	}
+	groups := synapseEventGroups{ctx: ctx, db: e.DB, roomID: roomID}
+	err = e.Archive.WriteRoomPDUs(roomID, synapseRoomExport{RoomData: data, Events: events, EventGroups: groups, Groups: synapseGroups(groups)})
+	if errors.Is(err, errMismatch) {
+		return mismatched, nil
+	}
+	return 0, err
+}
+
+// redactedEventIDs lists events the API returned redacted. Synapse may not have
+// purged them yet; signatures cover the redacted form, so they stay valid.
+func redactedEventIDs(events iter.Seq2[json.RawMessage, error]) (map[string]bool, error) {
 	redacted := map[string]bool{}
-	for raw, readErr := range events {
-		if readErr != nil {
-			return readErr
+	for raw, err := range events {
+		if err != nil {
+			return nil, err
 		}
 		ev, err := decodeEvent(raw)
 		if err == nil && len(ev.Unsigned.RedactedBecause) > 0 {
 			redacted[ev.EventID] = true
 		}
 	}
-	for i, p := range pdus {
-		if !redacted[p.EventID] {
-			continue
-		}
-		ev, err := relay.ParsePDU(p.PDU)
-		if err != nil {
-			return err
-		}
-		if pdus[i].PDU, err = jsonv2.Marshal(ev.Redact(id.RoomVersion(roomVersion))); err != nil {
-			return err
-		}
+	return redacted, nil
+}
+
+func redactPDU(raw json.RawMessage, roomVersion string) (json.RawMessage, error) {
+	if !relay.SupportsVersion(roomVersion) {
+		return raw, nil
 	}
-	return nil
+	ev, err := relay.ParsePDU(raw)
+	if err != nil {
+		return nil, err
+	}
+	return jsonv2.Marshal(ev.Redact(id.RoomVersion(roomVersion)))
 }
 
 // ExportRelayKeys saves the signing key and cached server keys, so the relay

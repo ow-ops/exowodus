@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -49,9 +50,12 @@ type inboxSync struct {
 
 func inboxIdentity(user, device string) string { return user + "\x00" + device }
 
-func (p *Proxy) loadInboxes(messages []archive.ToDevice) error {
+func (p *Proxy) loadInboxes(messages iter.Seq2[archive.ToDevice, error]) error {
 	p.inboxes = map[string]*deviceInbox{}
-	for _, m := range messages {
+	for m, err := range messages {
+		if err != nil {
+			return err
+		}
 		if mx.ServerName(m.Sender) == p.serverName {
 			continue
 		}

@@ -77,6 +77,8 @@ func ParsePDU(raw []byte) (*pdu.PDU, error) {
 	return &p, nil
 }
 
+type span struct{ offset, size int64 }
+
 type event struct {
 	meta eventMetadata
 	raw  json.RawMessage
@@ -114,6 +116,8 @@ type room struct {
 	extra            map[string]map[string]string // state after events without a group
 	current          map[string]string
 	extremities      []string
+	// Positions of groups in source, for rooms read from a file.
+	groupSpans map[int64]span
 	// archiveHeads are the archived forward extremities; extremities also
 	// follow events the relay authors or receives.
 	archiveHeads   []string
@@ -148,6 +152,8 @@ func readRoomFile(roomID, version string, f *os.File) (*room, error) {
 	}
 	fields := map[string]jsontext.Value{}
 	events := map[string]event{}
+	groups := map[int64]span{}
+	var eventGroups, beforeEventGroups map[string]int64
 	for dec.PeekKind() != '}' {
 		token, err := dec.ReadToken()
 		if err != nil {
@@ -155,11 +161,21 @@ func readRoomFile(roomID, version string, f *os.File) (*room, error) {
 		}
 		name := token.String()
 		if name != "events" {
-			value, err := dec.ReadValue()
+			switch name {
+			case "groups":
+				err = readGroupSpans(dec, groups)
+			case "event_groups":
+				err = jsonv2.UnmarshalDecode(dec, &eventGroups)
+			case "before_event_groups":
+				err = jsonv2.UnmarshalDecode(dec, &beforeEventGroups)
+			default:
+				var value jsontext.Value
+				value, err = dec.ReadValue()
+				fields[name] = bytes.Clone(value)
+			}
 			if err != nil {
 				return nil, err
 			}
-			fields[name] = bytes.Clone(value)
 			continue
 		}
 		if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '[' {
@@ -195,12 +211,42 @@ func readRoomFile(roomID, version string, f *os.File) (*room, error) {
 	if err := json.Unmarshal(encoded, &data); err != nil {
 		return nil, err
 	}
+	data.EventGroups, data.BeforeEventGroups = eventGroups, beforeEventGroups
 	r, err := buildRoom(roomID, version, data, events)
 	if err != nil {
 		return nil, err
 	}
 	r.source = f
+	r.groupSpans = groups
 	return r, nil
+}
+
+func readGroupSpans(dec *jsontext.Decoder, groups map[int64]span) error {
+	if dec.PeekKind() == 'n' {
+		_, err := dec.ReadToken()
+		return err
+	}
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
+		return errors.New("room PDUs groups must be an object")
+	}
+	for dec.PeekKind() != '}' {
+		token, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		gid, err := strconv.ParseInt(token.String(), 10, 64)
+		if err != nil {
+			return fmt.Errorf("state group %q: %w", token.String(), err)
+		}
+		value, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		size := int64(len(value))
+		groups[gid] = span{offset: dec.InputOffset() - size, size: size}
+	}
+	_, err := dec.ReadToken()
+	return err
 }
 
 func parseArchivedEvent(e EventJSON, version string) (json.RawMessage, *pdu.PDU, error) {
@@ -279,7 +325,14 @@ func ResolveState(groups map[int64]Group, gid int64) (map[string]string, error) 
 
 // ResolveStateContext resolves a state group while allowing cancellation.
 func ResolveStateContext(ctx context.Context, groups map[int64]Group, gid int64) (map[string]string, error) {
-	var chain []int64
+	return resolveState(ctx, func(gid int64) (Group, bool, error) {
+		group, ok := groups[gid]
+		return group, ok, nil
+	}, gid)
+}
+
+func resolveState(ctx context.Context, lookup func(int64) (Group, bool, error), gid int64) (map[string]string, error) {
+	var chain []Group
 	seen := map[int64]bool{}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -289,19 +342,21 @@ func ResolveStateContext(ctx context.Context, groups map[int64]Group, gid int64)
 			return nil, fmt.Errorf("cycle in state group %d", gid)
 		}
 		seen[gid] = true
-		group, ok := groups[gid]
+		group, ok, err := lookup(gid)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			return nil, fmt.Errorf("missing state group %d", gid)
 		}
-		chain = append(chain, gid)
+		chain = append(chain, group)
 		if group.Prev == 0 {
 			break
 		}
 		gid = group.Prev
 	}
 	state := map[string]string{}
-	for _, id := range slices.Backward(chain) {
-		group := groups[id]
+	for _, group := range slices.Backward(chain) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -329,6 +384,30 @@ func ResolveStateContext(ctx context.Context, groups map[int64]Group, gid int64)
 	return state, nil
 }
 
+func (r *room) group(gid int64) (Group, bool, error) {
+	if r.groupSpans == nil {
+		group, ok := r.groups[gid]
+		return group, ok, nil
+	}
+	sp, ok := r.groupSpans[gid]
+	if !ok {
+		return Group{}, false, nil
+	}
+	buf := make([]byte, sp.size)
+	if _, err := r.source.ReadAt(buf, sp.offset); err != nil {
+		return Group{}, false, err
+	}
+	var group Group
+	if err := json.Unmarshal(buf, &group); err != nil {
+		return Group{}, false, fmt.Errorf("state group %d: %w", gid, err)
+	}
+	return group, true, nil
+}
+
+func (r *room) resolveState(gid int64) (map[string]string, error) {
+	return resolveState(context.Background(), r.group, gid)
+}
+
 func (r *room) stateAfter(eventID string) (map[string]string, error) {
 	if r.stateUnavailable[eventID] {
 		return nil, fmt.Errorf("historical state unavailable for backfilled event %s", eventID)
@@ -337,7 +416,7 @@ func (r *room) stateAfter(eventID string) (map[string]string, error) {
 		return state, nil
 	}
 	if gid, ok := r.beforeGroupOf[eventID]; ok {
-		state, err := ResolveState(r.groups, gid)
+		state, err := r.resolveState(gid)
 		if err != nil {
 			return nil, err
 		}
@@ -347,7 +426,7 @@ func (r *room) stateAfter(eventID string) (map[string]string, error) {
 		return state, nil
 	}
 	if gid, ok := r.groupOf[eventID]; ok {
-		return ResolveState(r.groups, gid)
+		return r.resolveState(gid)
 	}
 	if r.beforeGroupOf != nil {
 		return nil, fmt.Errorf("historical state unavailable for event %s", eventID)
@@ -360,7 +439,7 @@ func (r *room) stateBefore(eventID string) (map[string]string, error) {
 		return nil, fmt.Errorf("historical state unavailable for backfilled event %s", eventID)
 	}
 	if gid, ok := r.beforeGroupOf[eventID]; ok {
-		return ResolveState(r.groups, gid)
+		return r.resolveState(gid)
 	}
 	ev, ok := r.events[eventID]
 	after, err := r.stateAfter(eventID)

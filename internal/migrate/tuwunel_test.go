@@ -213,10 +213,17 @@ func TestTuwunelDumpDeviceAndServerData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(server.BlockedRooms) != 1 || server.Aliases["#chat:example.org"] != "!room:example.org" || len(server.ToDevice) != 1 {
+	var messages []archive.ToDevice
+	for m, err := range a.ToDeviceIter(server) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages = append(messages, m)
+	}
+	if len(server.BlockedRooms) != 1 || server.Aliases["#chat:example.org"] != "!room:example.org" || server.ToDevice != nil || len(messages) != 1 {
 		t.Fatalf("server data = %+v", server)
 	}
-	m := server.ToDevice[0]
+	m := messages[0]
 	var content map[string]string
 	if err := json.Unmarshal(m.Content, &content); err != nil {
 		t.Fatal(err)
@@ -248,8 +255,8 @@ func TestTuwunelDumpDeviceAndServerData(t *testing.T) {
 		t.Fatal(err)
 	}
 	var failures []Failure
-	im.deliverToDevice(t.Context(), server.ToDevice, state, &failures)
-	im.deliverToDevice(t.Context(), server.ToDevice, state, &failures)
+	im.deliverToDevice(t.Context(), server, state, &failures)
+	im.deliverToDevice(t.Context(), server, state, &failures)
 	if delivered != 1 || len(failures) != 0 {
 		t.Fatalf("delivered=%d failures=%+v", delivered, failures)
 	}

@@ -103,10 +103,15 @@ func TestSynapseBridgeAccountsLive(t *testing.T) {
 	}
 	srv, err := a.ReadServer()
 	must(t, err)
-	srv.ToDevice, err = db.ToDevice(ctx)
+	srv.ToDeviceMessages, err = a.WriteToDevice(db.ToDevice(ctx))
 	must(t, err)
-	if len(srv.ToDevice) != 1 {
-		t.Fatalf("source inbox has %d messages", len(srv.ToDevice))
+	if srv.ToDeviceMessages != 1 {
+		t.Fatalf("source inbox has %d messages", srv.ToDeviceMessages)
+	}
+	var pendingKey string
+	for m, err := range a.ToDeviceIter(srv) {
+		must(t, err)
+		pendingKey = m.Key
 	}
 	must(t, a.WriteServer(srv))
 	destAdmin := login(t, ctx, mx.MustNew(target, ""), "cadmin")
@@ -136,7 +141,7 @@ func TestSynapseBridgeAccountsLive(t *testing.T) {
 	must(t, err)
 	serverState, err := a.ReadServerState()
 	must(t, err)
-	if !state.Devices["ORIGINAL"] || !serverState.ToDevice[srv.ToDevice[0].Key] {
+	if !state.Devices["ORIGINAL"] || !serverState.ToDevice[pendingKey] {
 		t.Fatal("bot device or pending delivery was not restored")
 	}
 	var queried struct {
