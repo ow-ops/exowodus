@@ -354,6 +354,10 @@ links working:
 | Registration tokens | Old tokens are swapped for the ones issued on import.                                                                                                                                                                  |
 | Shadow bans         | Continuwuity has none, so the proxy answers shadow-banned users' messages, state changes and invites as if they succeeded, without sending them.                                                                       |
 
+`--upstream` must reach Continuwuity directly, for example
+`http://continuwuity:8008`. The proxy keeps the original `Host` header, so an
+upstream behind the same reverse proxy routes requests back to the proxy.
+
 Archived to-device messages from remote senders are delivered to their original
 devices and retained until the client acknowledges receipt.
 
