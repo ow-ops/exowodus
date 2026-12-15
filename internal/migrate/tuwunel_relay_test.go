@@ -98,6 +98,31 @@ func TestTuwunelRelayIndexSeparatesRooms(t *testing.T) {
 	}
 }
 
+func TestTuwunelRelayIndexSkipsUnusablePDUs(t *testing.T) {
+	d := tuwunelRoomsFixture(1, 1)
+	d.maps["pduid_pdu"]["$broken"] = []byte(`{"event_id":"$broken","type":"m.room.message","content":{}}`)
+	d.maps["pduid_pdu"]["$nothing"] = []byte(`{"type":"m.room.message","content":{}}`)
+	d.maps["pduid_pdu"]["$noid"] = []byte(`{"room_id":"!room0:example.org","type":"m.room.message","content":{}}`)
+	d.maps["pduid_pdu"]["$corrupt"] = []byte(`{"event_id":`)
+	ids, err := d.RoomIDs(t.Context())
+	if err != nil || !slices.Equal(ids, []string{"!room0:example.org"}) {
+		t.Fatalf("rooms = %v, error = %v", ids, err)
+	}
+	if _, err := collectTuwunelRoom(t.Context(), d, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTuwunelRelayIndexDerivesCreateEventRoom(t *testing.T) {
+	d := tuwunelRoomsFixture(0, 0)
+	d.maps["pduid_pdu"]["$v12create"] = []byte(`{"event_id":"$v12create","type":"m.room.create","state_key":"","content":{"room_version":"12"}}`)
+	d.maps["pduid_pdu"]["$v11create"] = []byte(`{"event_id":"$v11create","type":"m.room.create","state_key":"","content":{"room_version":"11"}}`)
+	ids, err := d.RoomIDs(t.Context())
+	if err != nil || !slices.Equal(ids, []string{"!v12create"}) {
+		t.Fatalf("rooms = %v, error = %v", ids, err)
+	}
+}
+
 func TestTuwunelRequiredAuthClosure(t *testing.T) {
 	for _, root := range []string{"timeline", "current state", "historical state"} {
 		t.Run(root, func(t *testing.T) {

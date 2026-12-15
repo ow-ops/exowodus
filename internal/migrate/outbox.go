@@ -187,9 +187,7 @@ func (im *Importer) buildOutbox(ctx context.Context, tx *sql.Tx, rooms []*archiv
 					Version string `json:"room_version"`
 				} `json:"content"`
 			}
-			if err := json.Unmarshal(raw, &event); err != nil {
-				return err
-			}
+			_ = json.Unmarshal(raw, &event)
 			if event.Type == "m.room.create" {
 				version := event.Content.Version
 				if version == "" {
@@ -212,10 +210,7 @@ func (im *Importer) buildOutbox(ctx context.Context, tx *sql.Tx, rooms []*archiv
 			if len(destinations) == 0 {
 				return nil
 			}
-			if event.EventID == "" || event.RoomID == "" {
-				return errors.New("queued PDU has no event or room ID")
-			}
-			if _, skip := omitted[event.RoomID][event.EventID]; skip {
+			if _, skip := omitted[event.RoomID][event.EventID]; skip || event.EventID == "" || event.RoomID == "" {
 				summary.OmittedEvents += len(destinations)
 				delete(pending, key)
 				return nil

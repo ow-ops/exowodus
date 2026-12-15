@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"exowodus/internal/relay"
+	"maunium.net/go/mautrix/id"
 )
 
 var tuwunelRelayMaps = []string{"global", "server_signingkeys", "pduid_pdu", "eventid_outlierpdu", "shorteventid_eventid", "shortstatekey_statekey", "shorteventid_shortstatehash", "roomid_shortstatehash", "shortstatehash_statediff", "roomid_pduleaves"}
@@ -135,19 +136,24 @@ func (d *TuwunelDump) buildRelayIndex(ctx context.Context) error {
 				Room string `json:"room_id"`
 			}
 			if err := json.Unmarshal(raw, &p); err != nil {
-				return err
-			}
-			if p.Room == "" {
-				if name == "pduid_pdu" {
-					return errors.New("Tuwunel timeline PDU has no room ID")
-				}
+				slog.Warn("skipping invalid Tuwunel PDU", "table", name, "err", err)
 				return nil
 			}
 			if p.ID == "" && name == "eventid_outlierpdu" {
 				p.ID = key
 			}
+			if p.Room == "" {
+				p.Room = createEventRoomID(raw, p.ID)
+			}
+			if p.Room == "" {
+				if name == "pduid_pdu" {
+					slog.Warn("skipping Tuwunel timeline PDU without room ID", "event", p.ID)
+				}
+				return nil
+			}
 			if p.ID == "" {
-				return errors.New("Tuwunel PDU has no event ID")
+				slog.Warn("skipping Tuwunel PDU without event ID", "table", name, "room", p.Room)
+				return nil
 			}
 			r := roomIndex(p.Room)
 			if name == "pduid_pdu" {
@@ -178,6 +184,25 @@ func (d *TuwunelDump) buildRelayIndex(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func createEventRoomID(raw []byte, eventID string) string {
+	var ev struct {
+		Type    string `json:"type"`
+		Content struct {
+			Version string `json:"room_version"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &ev) != nil || ev.Type != "m.room.create" || !strings.HasPrefix(eventID, "$") {
+		return ""
+	}
+	if ev.Content.Version == "" {
+		ev.Content.Version = "1"
+	}
+	if !id.RoomVersion(ev.Content.Version).RoomIDIsCreateEventID() {
+		return ""
+	}
+	return "!" + strings.TrimPrefix(eventID, "$")
 }
 
 func (d *TuwunelDump) RoomIDs(ctx context.Context) ([]string, error) {

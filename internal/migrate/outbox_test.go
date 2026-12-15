@@ -86,6 +86,35 @@ func TestPrepareOutboxFindsV12RoomVersionInOutliers(t *testing.T) {
 	}
 }
 
+func TestPrepareOutboxOmitsUnusableQueuedPDUs(t *testing.T) {
+	a, err := archive.Create(t.TempDir(), "example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := federation.GenerateSigningKey()
+	_, version, _ := strings.Cut(string(key.ID), ":")
+	if err := a.WriteSigningKey("ed25519 " + version + " " + base64.RawStdEncoding.EncodeToString(key.Priv.Seed())); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.Dir, "source", "tuwunel")
+	writeScan(t, dir, "servercurrentevent_data", map[string][]byte{"peer.test\xffpdu": nil, "peer.test\xffcorrupt": nil})
+	writeScan(t, dir, "servernameevent_data", nil)
+	writeScan(t, dir, "pduid_pdu", map[string][]byte{"pdu": []byte(`{"event_id":"$broken","type":"m.room.message","content":{}}`), "corrupt": []byte(`{"event_id":`)})
+	writeScan(t, dir, "eventid_outlierpdu", nil)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(key.GenerateKeyResponse("example.org", nil))
+	}))
+	defer api.Close()
+	im := &Importer{Archive: a, Dest: mx.MustNew(api.URL, ""), Admin: &ContinuwuityAdmin{bot: "@conduit:example.org"}}
+	srv := &archive.Server{Limitations: []string{"servercurrentevent_data has 2 pending deliveries; source queues must drain before lossless cutover"}}
+	if err := im.PrepareOutbox(t.Context(), srv, nil); err != nil {
+		t.Fatal(err)
+	}
+	if im.outboxSummary.OmittedEvents != 2 {
+		t.Fatalf("omitted = %d", im.outboxSummary.OmittedEvents)
+	}
+}
+
 func TestPrepareFederationOutboxFromRetainedDump(t *testing.T) {
 	a, err := archive.Create(t.TempDir(), "example.org")
 	if err != nil {
