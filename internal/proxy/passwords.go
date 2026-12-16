@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"github.com/pilinux/argon2"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/text/unicode/norm"
 
