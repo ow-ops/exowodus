@@ -27,7 +27,13 @@ const authRecoveryTimeout = 15 * time.Second
 type authRecovery struct {
 	client   *federation.Client
 	baseKeys map[string][]json.RawMessage
-	keys     map[string][]*federation.ServerKeyResponse
+	keys     map[string][]keyDoc
+}
+
+// keyDoc keeps the signed key response bytes next to the parsed response.
+type keyDoc struct {
+	*federation.ServerKeyResponse
+	Raw json.RawMessage
 }
 
 func (e *Exporter) tuwunelRoomMetadata(ctx context.Context, roomID string) (*tuwunelRoomMetadata, error) {
@@ -54,7 +60,7 @@ func (e *Exporter) tuwunelRoomMetadata(ctx context.Context, roomID string) (*tuw
 			keys[e.Archive.Manifest.ServerName] = append(keys[e.Archive.Manifest.ServerName], own)
 			client := federation.NewClient(e.Archive.Manifest.ServerName, key, federation.NewInMemoryCache(), exhttp.SensibleClientSettings)
 			client.ResponseSizeLimit = 1 << 20
-			e.authRecovery = &authRecovery{client: client, baseKeys: keys, keys: map[string][]*federation.ServerKeyResponse{}}
+			e.authRecovery = &authRecovery{client: client, baseKeys: keys, keys: map[string][]keyDoc{}}
 		}
 		return e.recoverAuth(ctx, roomID, data, missing, parent)
 	}
@@ -205,7 +211,7 @@ func (r *authRecovery) addKeys(server string, raw json.RawMessage) error {
 			return nil
 		}
 	}
-	r.keys[server] = append(r.keys[server], &doc)
+	r.keys[server] = append(r.keys[server], keyDoc{&doc, raw})
 	return nil
 }
 
@@ -286,7 +292,11 @@ func (r *authRecovery) verify(ctx context.Context, roomID, eventID, version stri
 		if doc == nil {
 			return "", time.Time{}, errors.New("empty signing key response")
 		}
-		if err := r.addKeys(server, doc.Raw); err != nil {
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if err := r.addKeys(server, raw); err != nil {
 			return "", time.Time{}, err
 		}
 		if key, until := find(); key != "" {

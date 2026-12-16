@@ -57,7 +57,7 @@ func TestOutboxSignedFederationDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := federation.NewInMemoryCache()
-	cache.StoreKeys(&keys)
+	cache.StoreKeys(t.Context(), &keys)
 	auth := federation.NewServerAuth(nil, cache, func(federation.XMatrixAuth) string { return "peer.test" })
 	peer := httptest.NewServer(auth.AuthenticateMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body federation.ReqSendTransaction

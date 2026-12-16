@@ -204,7 +204,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			if err := json.Unmarshal(keyJSON(t, key, "example.org"), &originKeys); err != nil {
 				t.Fatal(err)
 			}
-			keyCache.StoreKeys(&originKeys)
+			keyCache.StoreKeys(t.Context(), &originKeys)
 			remoteAuth := federation.NewServerAuth(nil, keyCache, func(federation.XMatrixAuth) string { return "remote.example" })
 			var fetches atomic.Int32
 			remote := recoveryClient(t, remoteAuth.AuthenticateMiddleware(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -213,7 +213,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			})).ServeHTTP)
 			remote.Key = key
 			exp := &Exporter{Archive: a, TuwunelDump: dump, authRecovery: &authRecovery{
-				client: remote, keys: map[string][]*federation.ServerKeyResponse{},
+				client: remote, keys: map[string][]keyDoc{},
 				baseKeys: map[string][]json.RawMessage{"example.org": {keyJSON(t, key, "example.org")}},
 			}}
 			if err := exp.recoverAuth(ctx, roomID, data, oldPower, json.RawMessage(`{"sender":"@bob:remote.example"}`)); err != nil {

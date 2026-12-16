@@ -338,9 +338,13 @@ func TestRemoveRelayPowerEditsDestinationLevels(t *testing.T) {
 				case http.MethodGet:
 					_, _ = w.Write([]byte(tc.current))
 				case http.MethodPut:
-					var body json.RawMessage
-					_ = json.NewDecoder(req.Body).Decode(&body)
-					put = string(body)
+					// Re-encode so map keys are sorted: mautrix sends maps in arbitrary order.
+					var body any
+					dec := json.NewDecoder(req.Body)
+					dec.UseNumber()
+					_ = dec.Decode(&body)
+					sorted, _ := json.Marshal(body)
+					put = string(sorted)
 					_, _ = w.Write([]byte(`{"event_id":"$levels"}`))
 				}
 			}))

@@ -93,7 +93,7 @@ func (rl *Relay) Trust(ctx context.Context, peer, keyURL string) error {
 		return fmt.Errorf("keys of %s: %w", peer, err)
 	}
 	cache := federation.NewInMemoryCache()
-	cache.StoreKeys(&keys)
+	cache.StoreKeys(ctx, &keys)
 	client := federation.NewClient(rl.Name, rl.key, federation.NewInMemoryCache(), exhttp.SensibleClientSettings)
 	client.HTTP.Transport = peerTransport{peer: peer, scheme: req.URL.Scheme, host: req.URL.Host}
 	rl.peer = peer
@@ -498,7 +498,11 @@ func (rl *Relay) onlyPeer(next http.Handler) http.Handler {
 // notaryKeys serves the source key and the keys the source had cached.
 type notaryKeys struct{ rl *Relay }
 
-func (n notaryKeys) LoadKeys(serverName string) (*federation.ServerKeyResponse, error) {
+func (n notaryKeys) LoadKeys(_ context.Context, serverName string, _ time.Duration) (*federation.ServerKeyResponse, error) {
+	return n.load(serverName)
+}
+
+func (n notaryKeys) load(serverName string) (*federation.ServerKeyResponse, error) {
 	if serverName == n.rl.origin {
 		return n.rl.sourceKeys()
 	}
@@ -564,9 +568,9 @@ func (rl *Relay) sourceKeys() (*federation.ServerKeyResponse, error) {
 	return rl.originKey.GenerateKeyResponse(rl.origin, old), nil
 }
 
-func (notaryKeys) StoreKeys(*federation.ServerKeyResponse) {}
-func (notaryKeys) StoreFetchError(string, error)           {}
-func (notaryKeys) ShouldReQuery(string) bool               { return false }
+func (notaryKeys) StoreKeys(context.Context, *federation.ServerKeyResponse) error { return nil }
+func (notaryKeys) StoreFetchError(context.Context, string, error) error           { return nil }
+func (notaryKeys) ShouldReQuery(context.Context, string) (bool, error)            { return false, nil }
 
 func (rl *Relay) withRoom(w http.ResponseWriter, r *http.Request, fn func(*room) (any, error)) {
 	rm := rl.room(r.PathValue("roomID"))

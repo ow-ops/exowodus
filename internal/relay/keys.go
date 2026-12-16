@@ -34,7 +34,7 @@ func (rl *Relay) keyResponse(server string) (*keyResponse, error) {
 		signer = rl.originKey
 	default:
 		var err error
-		source, err = (notaryKeys{rl}).LoadKeys(server)
+		source, err = (notaryKeys{rl}).load(server)
 		if err != nil {
 			return nil, err
 		}

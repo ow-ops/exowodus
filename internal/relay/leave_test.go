@@ -55,7 +55,7 @@ func destinationFixture(t *testing.T, version string, edit func(map[string]any))
 	if err := json.Unmarshal(rawKeys, &keys); err != nil {
 		t.Fatal(err)
 	}
-	cache.StoreKeys(&keys)
+	cache.StoreKeys(t.Context(), &keys)
 	auth := federation.NewServerAuth(nil, cache, func(federation.XMatrixAuth) string { return peer })
 	peerKey := federation.GenerateSigningKey()
 	var sent []*pdu.PDU

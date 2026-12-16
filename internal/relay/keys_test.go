@@ -71,7 +71,7 @@ func TestSourceKeyResponsesPreserveArchivedSigningKeys(t *testing.T) {
 			var raw []byte
 			var err error
 			if path == "notary" {
-				keys, loadErr := (notaryKeys{rl}).LoadKeys("source.test")
+				keys, loadErr := (notaryKeys{rl}).load("source.test")
 				if loadErr != nil {
 					t.Fatal(loadErr)
 				}

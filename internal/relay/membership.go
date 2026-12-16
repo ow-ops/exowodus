@@ -126,7 +126,7 @@ func (rl *Relay) invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := p.VerifySignature(rm.version, rl.peer, func(server string, keyID id.KeyID, _ time.Time) (id.SigningKey, time.Time, error) {
-		keys, err := rl.auth.GetKeysWithCache(r.Context(), server, keyID)
+		keys, err := rl.auth.GetKeysWithCache(r.Context(), server, keyID, 5*time.Minute)
 		if err != nil {
 			return "", time.Time{}, err
 		}

@@ -102,7 +102,7 @@ func TestAuthRecoveryAndOfflineResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	makeExporter := func() *Exporter {
-		return &Exporter{Archive: a, TuwunelDump: dump, authRecovery: &authRecovery{client: c, keys: map[string][]*federation.ServerKeyResponse{}}}
+		return &Exporter{Archive: a, TuwunelDump: dump, authRecovery: &authRecovery{client: c, keys: map[string][]keyDoc{}}}
 	}
 	if err := dump.indexRelayData(t.Context()); err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestRecoveredAuthValidation(t *testing.T) {
 		event := signedAuth(t, key, room, peer, version, nil)
 		for _, kind := range []string{"valid", "wrong room", "wrong ID", "bad signature", "bad content", "bad key response"} {
 			t.Run(version+"/"+kind, func(t *testing.T) {
-				r := &authRecovery{keys: map[string][]*federation.ServerKeyResponse{}, baseKeys: map[string][]json.RawMessage{peer: {keyJSON(t, key, peer)}}}
+				r := &authRecovery{keys: map[string][]keyDoc{}, baseKeys: map[string][]json.RawMessage{peer: {keyJSON(t, key, peer)}}}
 				raw, wanted := event.PDU, event.EventID
 				var object map[string]any
 				if err := json.Unmarshal(raw, &object); err != nil {
@@ -250,7 +250,7 @@ func TestAuthRecoveryPeerFailureAndFallback(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"pdus": []json.RawMessage{event.PDU}})
 			})
-			e := &Exporter{Archive: a, TuwunelDump: dump, authRecovery: &authRecovery{client: c, keys: map[string][]*federation.ServerKeyResponse{}}}
+			e := &Exporter{Archive: a, TuwunelDump: dump, authRecovery: &authRecovery{client: c, keys: map[string][]keyDoc{}}}
 			err = e.recoverAuth(t.Context(), room, data, event.EventID, json.RawMessage(`{"sender":"@someone:bad.example"}`))
 			if unavailable {
 				if err == nil || len(a.Manifest.SkippedRooms) != 0 {
