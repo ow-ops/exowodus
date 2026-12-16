@@ -9,7 +9,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/pilinux/argon2 v0.25.0
+	github.com/pilinux/argon2 v0.27.0
 	github.com/rs/zerolog v1.35.1
 	github.com/spf13/cobra v1.10.2
 	go.mau.fi/util v0.12.0
