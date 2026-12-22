@@ -471,6 +471,7 @@ func (im *Importer) FinishUser(ctx context.Context, job *UserJob, src *Session) 
 					}
 				}
 				im.restoreReadMarker(ctx, acct, r, newID, rep)
+				im.restoreRoomProfile(ctx, acct, u, r, newID, rep)
 				state.Rooms[r.RoomID] = len(rep.Failures) == before
 				if err := save(); err != nil {
 					return nil, err
@@ -583,27 +584,36 @@ func (im *Importer) restoreReadMarker(ctx context.Context, acct destAccount, r a
 	}
 }
 
-func (im *Importer) restoreRoomDetails(ctx context.Context, acct destAccount, u *archive.User, r archive.Room, sameServer bool, rep *Report) {
-	im.restoreReadMarker(ctx, acct, r, r.RoomID, rep)
-
-	var member struct {
+// restoreRoomProfile restores a nickname or avatar the user only had in one room.
+func (im *Importer) restoreRoomProfile(ctx context.Context, acct destAccount, u *archive.User, r archive.Room, roomID string, rep *Report) {
+	var member, current struct {
 		DisplayName string `json:"displayname"`
 		AvatarURL   string `json:"avatar_url"`
 	}
-	if len(r.Member) > 0 && json.Unmarshal(r.Member, &member) == nil &&
-		(member.DisplayName != u.DisplayName || member.AvatarURL != u.AvatarURL) {
-		avatar := member.AvatarURL
-		if n, ok := im.media[avatar]; ok {
-			avatar = n
-		}
-		body := map[string]any{"membership": "join", "displayname": member.DisplayName}
-		if avatar != "" {
-			body["avatar_url"] = avatar
-		}
-		if _, err := acct.client.SendStateEvent(ctx, id.RoomID(r.RoomID), event.StateMember, acct.id, body); err != nil {
-			rep.fail("room_profile", r.RoomID, err)
-		}
+	if len(r.Member) == 0 || json.Unmarshal(r.Member, &member) != nil ||
+		(member.DisplayName == u.DisplayName && member.AvatarURL == u.AvatarURL) {
+		return
 	}
+	if n, ok := im.media[member.AvatarURL]; ok {
+		member.AvatarURL = n
+	}
+	// Replayed memberships already carry it.
+	if err := acct.client.StateEvent(ctx, id.RoomID(roomID), event.StateMember, acct.id, &current); err == nil && current == member {
+		return
+	}
+	body := map[string]any{"membership": "join", "displayname": member.DisplayName}
+	if member.AvatarURL != "" {
+		body["avatar_url"] = member.AvatarURL
+	}
+	if _, err := acct.client.SendStateEvent(ctx, id.RoomID(roomID), event.StateMember, acct.id, body); err != nil {
+		rep.fail("room_profile", roomID, err)
+	}
+}
+
+func (im *Importer) restoreRoomDetails(ctx context.Context, acct destAccount, u *archive.User, r archive.Room, sameServer bool, rep *Report) {
+	im.restoreReadMarker(ctx, acct, r, r.RoomID, rep)
+
+	im.restoreRoomProfile(ctx, acct, u, r, r.RoomID, rep)
 
 	if im.aliases == nil {
 		im.aliases, im.published = map[string]bool{}, map[string]bool{}
