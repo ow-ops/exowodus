@@ -584,9 +584,12 @@ func (r *replay) relayHandOverContent(rl *relay.Relay, owner string, members []s
 	if pl == nil && !id.RoomVersion(r.room.Version).PrivilegedRoomCreators() {
 		users[r.final[relay.StateKey("m.room.create", "")].Sender] = 100
 	}
+	creators := r.privilegedCreators()
 	for _, m := range members {
 		if level, ok := users[m]; ok {
 			users[r.mapUser(m)] = level
+		} else if creators[m] && r.mapUser(m) != m {
+			users[r.mapUser(m)] = int64(100)
 		}
 	}
 	defaultLevel := powerValue(pl["users_default"])
@@ -601,23 +604,32 @@ func (r *replay) relayHandOverContent(rl *relay.Relay, owner string, members []s
 	return content, nil
 }
 
+// privilegedCreators returns the users whose power comes from the create event
+// instead of m.room.power_levels.
+func (r *replay) privilegedCreators() map[string]bool {
+	creators := map[string]bool{}
+	if r.room == nil || !id.RoomVersion(r.room.Version).PrivilegedRoomCreators() {
+		return creators
+	}
+	create := r.final[relay.StateKey("m.room.create", "")]
+	creators[create.Sender] = true
+	content, _ := decodeContent(create.Content)
+	additional, _ := content["additional_creators"].([]any)
+	for _, user := range additional {
+		if userID, ok := user.(string); ok {
+			creators[userID] = true
+		}
+	}
+	return creators
+}
+
 // relayMembers returns the most powerful joined local member, and all of them.
 func (r *replay) relayMembers() (string, []string) {
 	powerEvent, hasPowerLevels := r.final[relay.StateKey("m.room.power_levels", "")]
 	pl, _ := decodeContent(powerEvent.Content)
 	users, _ := pl["users"].(map[string]any)
-	creators := map[string]bool{}
+	creators := r.privilegedCreators()
 	create := r.final[relay.StateKey("m.room.create", "")]
-	if r.room != nil && id.RoomVersion(r.room.Version).PrivilegedRoomCreators() {
-		creators[create.Sender] = true
-		content, _ := decodeContent(create.Content)
-		additional, _ := content["additional_creators"].([]any)
-		for _, user := range additional {
-			if userID, ok := user.(string); ok {
-				creators[userID] = true
-			}
-		}
-	}
 	var owner string
 	var ownerLevel int64 = math.MinInt64
 	var members []string
