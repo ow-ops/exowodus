@@ -137,7 +137,9 @@ func (e *Exporter) ExportUser(ctx context.Context, s *Session) (*archive.User, e
 		}
 		sync, err = e.DB.appserviceSync(ctx, s.UserID)
 	} else {
-		sync, err = s.Client.FullSyncRequest(ctx, mautrix.ReqSync{FilterID: syncFilter, SetPresence: event.PresenceOffline})
+		// FullSyncRequest disables HTTP retries.
+		req := mautrix.ReqSync{FilterID: syncFilter, SetPresence: event.PresenceOffline}
+		_, err = s.Client.MakeRequest(ctx, http.MethodGet, s.Client.BuildURLWithQuery(mautrix.ClientURLPath{"v3", "sync"}, req.BuildQuery()), nil, &sync)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("sync: %w", err)
