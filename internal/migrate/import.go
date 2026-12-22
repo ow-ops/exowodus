@@ -1170,7 +1170,7 @@ func (im *Importer) importRoom(ctx context.Context, job *UserJob, r archive.Room
 	}
 	err := join()
 	if err != nil && live && !invited {
-		slog.Warn("invite rejected, opening room temporarily", "room", r.RoomID)
+		slog.Warn("could not invite or join", "room", r.RoomID, "invite_err", errors.Join(inviteErrs...), "join_err", err)
 		err = withPublicJoinRule(ctx, src.Client, r.RoomID, job.state.JoinRules, func() error { return job.save(im.Archive) }, join)
 	}
 	if err != nil {
@@ -1227,6 +1227,7 @@ func withPublicJoinRule(ctx context.Context, src *mautrix.Client, roomID string,
 		if rule == "public" {
 			return fn()
 		}
+		slog.Warn("opening room temporarily", "room", roomID)
 		rules[roomID] = original
 		if err := save(); err != nil {
 			return err
