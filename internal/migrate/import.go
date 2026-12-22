@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
@@ -689,6 +690,12 @@ func LinkSSO(ctx context.Context, a *archive.Archive, admin *ContinuwuityAdmin) 
 		}
 		ok := true
 		for _, ext := range u.ExternalIDs {
+			// Continuwuity splits commands on whitespace, without quoting.
+			if ext.ExternalID == "" || strings.HasPrefix(ext.ExternalID, "-") || strings.ContainsFunc(ext.ExternalID, unicode.IsSpace) {
+				failures = append(failures, Failure{Step: "sso", Target: ext.AuthProvider + " " + ext.ExternalID, Error: "this SSO ID cannot be passed in an admin command"})
+				ok = false
+				continue
+			}
 			if _, err := admin.Run(ctx, "!admin oidc link "+state.DestUserID+" "+ext.ExternalID); err != nil {
 				failures = append(failures, Failure{Step: "sso", Target: ext.AuthProvider + " " + ext.ExternalID, Error: err.Error()})
 				ok = false

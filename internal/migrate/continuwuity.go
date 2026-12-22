@@ -95,7 +95,7 @@ func (a *ContinuwuityAdmin) Run(ctx context.Context, command string) (string, er
 			if msg.RelatesTo == nil || msg.RelatesTo.GetReplyTo() != sent.EventID {
 				continue
 			}
-			if strings.Contains(msg.Body, "Command failed with error") {
+			if commandRejected(msg.Body) {
 				return "", fmt.Errorf("admin command %q: %s", firstLine(command), msg.Body)
 			}
 			return msg.Body, nil
@@ -106,6 +106,14 @@ func (a *ContinuwuityAdmin) Run(ctx context.Context, command string) (string, er
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// commandRejected recognizes failed commands, usage errors and panics, which
+// Continuwuity words differently.
+func commandRejected(reply string) bool {
+	return strings.Contains(reply, "Command failed with error") ||
+		strings.HasPrefix(reply, "error:") ||
+		strings.HasPrefix(reply, "Panic occurred while processing command")
 }
 
 // CheckRelay tests federation resolution, routing and TLS from the destination.
