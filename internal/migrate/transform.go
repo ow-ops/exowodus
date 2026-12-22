@@ -163,6 +163,10 @@ func grantPower(content map[string]any, userID string, level int64) bool {
 	return true
 }
 
+// creatorPower replaces the implicit power of version 12 creators. Upgrading
+// those rooms takes 150 by default.
+const creatorPower int64 = 150
+
 func isV12Creator(state []*event.Event, userID string) bool {
 	for _, ev := range state {
 		if ev.Type != event.StateCreate {

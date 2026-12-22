@@ -239,7 +239,7 @@ func TestTransferPowerGrantsV12CreatorAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	users, _ := powerLevels["users"].(map[string]any)
-	if got := users["@founder:new.org"]; got != float64(100) {
+	if got := users["@founder:new.org"]; got != float64(150) {
 		t.Fatalf("new creator power = %v", got)
 	}
 }

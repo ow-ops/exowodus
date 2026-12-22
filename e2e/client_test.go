@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -52,6 +53,14 @@ func synapseDB(t *testing.T, server string) string {
 		t.Fatalf("copy the database of %s: %v\n%s", server, err, out)
 	}
 	return filepath.Join(workDir(t), server, "snapshot.db")
+}
+
+// closeRoom sends the tombstone of a room upgrade, which version 12 rooms only
+// allow above the usual admin level.
+func closeRoom(t *testing.T, ctx context.Context, c *mautrix.Client, room string) {
+	t.Helper()
+	must(t, do(ctx, c, http.MethodPut, urlPath("/_matrix/client/v3/rooms", room, "state", "m.room.tombstone"), nil,
+		map[string]string{"body": "upgraded", "replacement_room": "!new:example.org"}, nil))
 }
 
 // do sends a raw request to path, relative to the homeserver.

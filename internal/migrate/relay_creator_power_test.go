@@ -27,8 +27,8 @@ func TestRelayHandoverGrantsCreatorPowerToNewAccount(t *testing.T) {
 				t.Fatal(err)
 			}
 			users := rl.Content(r.room.RoomID, "m.room.power_levels", "")["users"].(map[string]any)
-			if got := powerValue(users[newAlice]); got != 100 {
-				t.Fatalf("creator's new account has power %d, want 100", got)
+			if got := powerValue(users[newAlice]); got != 150 {
+				t.Fatalf("creator's new account has power %d, want 150", got)
 			}
 			if tc.powerLevels != nil && powerValue(users[newBob]) != 50 {
 				t.Fatalf("listed power changed: %v", users)

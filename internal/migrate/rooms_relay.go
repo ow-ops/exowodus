@@ -589,7 +589,7 @@ func (r *replay) relayHandOverContent(rl *relay.Relay, owner string, members []s
 		if level, ok := users[m]; ok {
 			users[r.mapUser(m)] = level
 		} else if creators[m] && r.mapUser(m) != m {
-			users[r.mapUser(m)] = int64(100)
+			users[r.mapUser(m)] = creatorPower
 		}
 	}
 	defaultLevel := powerValue(pl["users_default"])

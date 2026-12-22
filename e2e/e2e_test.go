@@ -48,7 +48,7 @@ func TestMigrateNewServerName(t *testing.T) {
 		map[string]string{"avatar_url": avatar}, nil))
 	upload(t, ctx, alice, "some notes", "text/plain")
 
-	priv := createRoom(t, ctx, alice, map[string]any{"preset": "private_chat", "name": "Private", "invite": []string{"@bob:synapse"}})
+	priv := createRoom(t, ctx, alice, map[string]any{"preset": "private_chat", "name": "Private", "room_version": "12", "invite": []string{"@bob:synapse"}})
 	dm := createRoom(t, ctx, alice, map[string]any{"preset": "trusted_private_chat", "is_direct": true, "invite": []string{"@bob:synapse"}})
 	for _, r := range []string{priv, dm} {
 		must(t, do(ctx, bob, http.MethodPost, urlPath("/_matrix/client/v3/join", r), nil, struct{}{}, nil))
@@ -173,7 +173,7 @@ func TestMigrateNewServerName(t *testing.T) {
 		Users map[string]int `json:"users"`
 	}
 	must(t, do(ctx, newAlice, http.MethodGet, urlPath("/_matrix/client/v3/rooms", priv, "state", "m.room.power_levels"), nil, nil, &pl))
-	if pl.Users["@alice:continuwuity"] != 100 {
+	if pl.Users["@alice:continuwuity"] != 150 {
 		t.Fatalf("power levels = %v", pl.Users)
 	}
 
@@ -208,6 +208,7 @@ func TestMigrateNewServerName(t *testing.T) {
 	if enabled.Enabled {
 		t.Fatal(".m.rule.suppress_notices should be disabled")
 	}
+	closeRoom(t, ctx, newAlice, priv)
 }
 
 // TestMigrateSingleUser covers a user without admin access, as on matrix.org.

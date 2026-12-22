@@ -612,7 +612,6 @@ func (im *Importer) restoreRoomProfile(ctx context.Context, acct destAccount, u 
 
 func (im *Importer) restoreRoomDetails(ctx context.Context, acct destAccount, u *archive.User, r archive.Room, sameServer bool, rep *Report) {
 	im.restoreReadMarker(ctx, acct, r, r.RoomID, rep)
-
 	im.restoreRoomProfile(ctx, acct, u, r, r.RoomID, rep)
 
 	if im.aliases == nil {
@@ -1302,7 +1301,7 @@ func transferPower(ctx context.Context, src *mautrix.Client, roomID, oldID, newI
 		if err != nil {
 			return fmt.Errorf("read room state: %w", err)
 		}
-		if !isV12Creator(state, oldID) || !grantPower(content, newID, 100) {
+		if !isV12Creator(state, oldID) || !grantPower(content, newID, creatorPower) {
 			return nil
 		}
 	}

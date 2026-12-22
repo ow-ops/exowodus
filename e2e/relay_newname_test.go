@@ -68,11 +68,12 @@ func TestRelayNewServerName(t *testing.T) {
 		Users map[string]int `json:"users"`
 	}
 	must(t, do(ctx, newCarl, http.MethodGet, urlPath("/_matrix/client/v3/rooms", room, "state", "m.room.power_levels"), nil, nil, &pl))
-	if pl.Users["@carl:continuwuity"] != 100 {
+	if pl.Users["@carl:continuwuity"] != 150 {
 		t.Fatalf("power levels = %v", pl.Users)
 	}
 	resolved := resolveAlias(t, ctx, newCarl, "#oldlocal:continuwuity")
 	if resolved != room {
 		t.Fatalf("#oldlocal:continuwuity -> %s, want %s", resolved, room)
 	}
+	closeRoom(t, ctx, newCarl, room)
 }
