@@ -11,9 +11,10 @@ name=$1 server=$2 port=$3 dir="$WORK/cw-$1"
 trusted=${TRUSTED:-'["synapse"]'}
 mkdir -p "$dir/data"
 chmod 777 "$dir/data"
-# Docker on macOS can serve a rewritten file at its old length.
-rm -f "$dir/continuwuity.toml"
-cat >"$dir/continuwuity.toml" <<EOF
+# Docker on macOS can serve a rewritten file at its old length: use a new path.
+config=$(mktemp "$dir/continuwuity.XXXXXX")
+chmod 644 "$config"
+cat >"$config" <<EOF
 [global]
 server_name = "$server"
 database_path = "/data/db"
@@ -42,7 +43,7 @@ EOF
 docker run -d --name "$name" --network exowodus-e2e --network-alias "${NETWORK_ALIAS:-$server}" -p "127.0.0.1:$port:8008" \
 	--add-host host.docker.internal:host-gateway \
 	-e CONTINUWUITY_CONFIG=/etc/continuwuity.toml \
-	-v "$dir/continuwuity.toml:/etc/continuwuity.toml:ro" \
+	-v "$config:/etc/continuwuity.toml:ro" \
 	-v "$dir/data:/data" -v "$WORK/certs:/certs:ro" "$CONTINUWUITY_IMAGE" >/dev/null
 "$E2E/wait.sh" "$port"
 # OIDC disables password login; this mode restarts an existing fixture.
