@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,9 @@ func TestDisplayFinishesAndRetainsWarnings(t *testing.T) {
 				if !strings.Contains(view, want) {
 					t.Fatalf("missing %q in terminal output: %q", want, view)
 				}
+			}
+			if !regexp.MustCompile(`\d{4}-\d\d-\d\d \d\d:\d\d:\d\d WARN Retry needed`).MatchString(view) {
+				t.Fatalf("log line has no timestamp: %q", view)
 			}
 			logger.Warn("Warning after terminal closed")
 			if !strings.Contains(output.String(), "Warning after terminal closed") {

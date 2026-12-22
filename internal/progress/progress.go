@@ -371,7 +371,7 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	}
 	s.Unlock()
 	if r.Level >= h.scrollback {
-		line := r.Level.String() + " " + clean(r.Message)
+		line := r.Time.Format(time.DateTime) + " " + r.Level.String() + " " + clean(r.Message)
 		if detail != "" {
 			line += " · " + detail
 		}
