@@ -162,3 +162,16 @@ func TestDisplayFinishesAndRetainsWarnings(t *testing.T) {
 		})
 	}
 }
+
+func TestFinishedCountersLeaveWithTheirStage(t *testing.T) {
+	ctx, d := Start(t.Context(), "migrate", io.Discard)
+	defer d.Stop(nil)
+	Count(ctx, "Accounts", 0, 1)
+	Count(ctx, "Verification users", 201, 201)
+	slog.New(d.Handler(slog.LevelInfo, slog.LevelWarn)).Info("importing user")
+	d.state.Lock()
+	defer d.state.Unlock()
+	if len(d.state.counters) != 1 || d.state.counters[0].label != "Accounts" {
+		t.Fatalf("counters = %v", d.state.counters)
+	}
+}

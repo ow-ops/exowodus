@@ -25,6 +25,7 @@ import (
 	"exowodus/internal/archive"
 	"exowodus/internal/mx"
 	"exowodus/internal/outbox"
+	"exowodus/internal/progress"
 )
 
 type Importer struct {
@@ -452,7 +453,8 @@ func (im *Importer) FinishUser(ctx context.Context, job *UserJob, src *Session) 
 	if im.members == nil {
 		im.members = map[string][]destAccount{}
 	}
-	for _, r := range u.Rooms {
+	for i, r := range u.Rooms {
+		progress.Count(ctx, "Rooms processed", i, len(u.Rooms))
 		if im.roomLeftInArchive(r.RoomID) {
 			rep.SkippedRooms = append(rep.SkippedRooms, r.RoomID)
 			continue
@@ -513,6 +515,7 @@ func (im *Importer) FinishUser(ctx context.Context, job *UserJob, src *Session) 
 		rep.RoomsJoined++
 		im.members[r.RoomID] = append(im.members[r.RoomID], acct)
 	}
+	progress.Count(ctx, "Rooms processed", len(u.Rooms), len(u.Rooms))
 
 	if !state.KeysDone {
 		kb, err := im.Archive.OpenKeyBackup(ctx, u.UserID)

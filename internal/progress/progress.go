@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -363,6 +364,7 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	if r.Level >= slog.LevelInfo {
 		s.stage, s.detail, s.changed = clean(r.Message), detail, time.Now()
 		s.transfer = nil
+		s.counters = slices.DeleteFunc(s.counters, func(c counter) bool { return c.done >= c.total })
 	}
 	if r.Level >= slog.LevelError {
 		s.failures++
