@@ -27,7 +27,7 @@ func TestRelayNewServerName(t *testing.T) {
 	}
 	carl := login(t, ctx, src, "carl")
 	dina := login(t, ctx, src, "dina")
-	room := createRoom(t, ctx, carl, map[string]any{"preset": "private_chat", "name": "Old local room", "invite": []string{"@dina:synapse"}})
+	room := createRoom(t, ctx, carl, map[string]any{"preset": "private_chat", "name": "Old local room", "room_version": "12", "invite": []string{"@dina:synapse"}})
 	must(t, do(ctx, dina, http.MethodPost, urlPath("/_matrix/client/v3/join", room), nil, struct{}{}, nil))
 	carlMsg := send(t, ctx, carl, room, "m.room.message", map[string]any{"msgtype": "m.text", "body": "carl history"})
 	dinaMsg := send(t, ctx, dina, room, "m.room.message", map[string]any{"msgtype": "m.text", "body": "dina history"})
@@ -39,7 +39,7 @@ func TestRelayNewServerName(t *testing.T) {
 	w := filepath.Join(workDir(t), "synapse")
 	dir := t.TempDir()
 	exowodus(t, "export", "--from", synapseURL, "--from-admin-token", admin.AccessToken, "--users", "@carl:synapse,@dina:synapse",
-		"--synapse-db", filepath.Join(w, "homeserver.db"), "--synapse-signing-key", filepath.Join(w, "synapse.signing.key"),
+		"--synapse-db", synapseDB(t, "synapse"), "--synapse-signing-key", filepath.Join(w, "synapse.signing.key"),
 		"--archive", dir)
 
 	cadmin := login(t, ctx, mx.MustNew(continuURL, ""), "cadmin")

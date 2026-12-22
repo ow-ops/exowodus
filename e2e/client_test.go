@@ -42,6 +42,18 @@ func workDir(t *testing.T) string {
 	return strings.TrimSpace(string(b))
 }
 
+// synapseDB copies a running Synapse's database. SQLite's WAL locking does not
+// work between the host and Docker's virtual machine on macOS.
+func synapseDB(t *testing.T, server string) string {
+	t.Helper()
+	out, err := exec.Command("docker", "exec", server, "python", "-c",
+		"import sqlite3; dst = sqlite3.connect('/data/snapshot.db'); sqlite3.connect('/data/homeserver.db').backup(dst); dst.close()").CombinedOutput()
+	if err != nil {
+		t.Fatalf("copy the database of %s: %v\n%s", server, err, out)
+	}
+	return filepath.Join(workDir(t), server, "snapshot.db")
+}
+
 // do sends a raw request to path, relative to the homeserver.
 func do(ctx context.Context, c *mautrix.Client, method, path string, query url.Values, in, out any) error {
 	q := url.Values{}

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,13 +24,13 @@ func TestReplayEncryptedHistory(t *testing.T) {
 	room := createRoom(t, ctx, user, map[string]any{"preset": "private_chat", "room_version": "10"})
 	backup := createKeyBackup(t, ctx, user, room)
 	dir := t.TempDir()
-	exowodus(t, "export", "--from", synapseURL, "--from-token", user.AccessToken, "--synapse-db", filepath.Join(workDir(t), "synapse", "homeserver.db"), "--archive", dir)
+	exowodus(t, "export", "--from", synapseURL, "--from-token", user.AccessToken, "--synapse-db", synapseDB(t, "synapse"), "--archive", dir)
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "exowodus-replay").Run() })
 	cmd := exec.CommandContext(ctx, "./continuwuity.sh", "exowodus-replay", "synapse", "38022")
-	cmd.Env = append(os.Environ(), "NETWORK_ALIAS=exowodus-replay")
+	cmd.Env = append(os.Environ(), "NETWORK_ALIAS=exowodus-replay", "TRUSTED=[]")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("start replay destination: %v\n%s", err, out)
 	}
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "exowodus-replay").Run() })
 	const destURL = "http://127.0.0.1:38022"
 	dst := mx.MustNew(destURL, "")
 	cadmin := login(t, ctx, dst, "cadmin")

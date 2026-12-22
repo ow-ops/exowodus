@@ -11,6 +11,8 @@ name=$1 server=$2 port=$3 dir="$WORK/cw-$1"
 trusted=${TRUSTED:-'["synapse"]'}
 mkdir -p "$dir/data"
 chmod 777 "$dir/data"
+# Docker on macOS can serve a rewritten file at its old length.
+rm -f "$dir/continuwuity.toml"
 cat >"$dir/continuwuity.toml" <<EOF
 [global]
 server_name = "$server"
@@ -27,6 +29,9 @@ admin_execute = ["users create-user cadmin cadmin-password", "users make-user-ad
 admin_execute_errors_ignore = true
 
 $( [ "${OIDC:-}" = 1 ] && printf '[global.oauth.oidc]\ndiscovery_url = "http://oidc"\nclient_id = "c10y"\nclient_secret = "secret"\n' )
+
+[global.experiments]
+msc3814 = true
 
 [global.tls]
 certs = "/certs/tls.crt"

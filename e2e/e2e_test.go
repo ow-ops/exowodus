@@ -76,8 +76,7 @@ func TestMigrateNewServerName(t *testing.T) {
 
 	dir := t.TempDir()
 	cadmin := login(t, ctx, mx.MustNew(continuURL, ""), "cadmin")
-	synapseDB := filepath.Join(workDir(t), "synapse", "homeserver.db")
-	args := []string{"migrate", "--synapse-db", synapseDB,
+	args := []string{"migrate", "--synapse-db", synapseDB(t, "synapse"),
 		"--from", synapseURL, "--from-admin-token", admin.AccessToken, "--users", "@admin:synapse,@alice:synapse,@bob:synapse",
 		"--to", continuURL, "--registration-token", regToken, "--to-admin-token", cadmin.AccessToken, "--archive", dir}
 	var out string

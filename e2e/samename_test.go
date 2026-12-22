@@ -41,7 +41,7 @@ func TestSameServerName(t *testing.T) {
 	alice := login(t, ctx, mx.MustNew(synapseURL, ""), "alice")
 
 	// A room only samename participates in, with history to replay.
-	local := createRoom(t, ctx, dave, map[string]any{"preset": "private_chat", "name": "Local", "invite": []string{"@erin:samename"}})
+	local := createRoom(t, ctx, dave, map[string]any{"preset": "private_chat", "name": "Local", "room_version": "11", "invite": []string{"@erin:samename"}})
 	must(t, do(ctx, erin, http.MethodPost, urlPath("/_matrix/client/v3/join", local), nil, struct{}{}, nil))
 	hello := send(t, ctx, dave, local, "m.room.message", map[string]any{"msgtype": "m.text", "body": "hello"})
 	reply := send(t, ctx, erin, local, "m.room.message", map[string]any{
@@ -137,7 +137,7 @@ func TestSameServerName(t *testing.T) {
 	must(t, do(ctx, dave, http.MethodPut, urlPath("/_matrix/client/v3/directory/room", "#fed:samename"), nil,
 		map[string]string{"room_id": fed}, nil))
 	must(t, do(ctx, alice, http.MethodPut, urlPath("/_matrix/client/v3/rooms", fed, "state", "m.room.power_levels"), nil,
-		map[string]any{"users": map[string]int{"@alice:synapse": 100, "@dave:samename": 100}}, nil))
+		map[string]any{"users": map[string]int{"@dave:samename": 100}}, nil))
 	waitForPower(t, ctx, dave, fed, "@dave:samename")
 	must(t, do(ctx, dave, http.MethodPut, urlPath("/_matrix/client/v3/directory/list/room", fed), nil,
 		map[string]string{"visibility": "public"}, nil))
@@ -152,7 +152,7 @@ func TestSameServerName(t *testing.T) {
 		map[string]string{"visibility": "public"}, nil))
 	pusher := map[string]any{
 		"kind": "http", "app_id": "org.example.app", "app_display_name": "Example", "device_display_name": "Phone",
-		"pushkey": "pushkey-1", "lang": "en", "data": map[string]string{"url": "https://push.example.org/_matrix/push/v1/notify"},
+		"pushkey": "pushkey-1", "lang": "en", "data": map[string]string{"url": "https://oidc/_matrix/push/v1/notify"},
 	}
 	must(t, do(ctx, dave, http.MethodPost, "/_matrix/client/v3/pushers/set", nil, pusher, nil))
 	for _, u := range []string{"gina", "hank", "ivy"} {
@@ -219,11 +219,10 @@ func TestSameServerName(t *testing.T) {
 	closedEvent := send(t, ctx, dave, closed, "m.room.message", map[string]string{"msgtype": "m.text", "body": "closed history"})
 	must(t, do(ctx, dave, http.MethodPost, urlPath("/_matrix/client/v3/rooms", closed, "leave"), nil, struct{}{}, nil))
 
-	synapseDB := filepath.Join(workDir(t), "samename", "homeserver.db")
 	dir := t.TempDir()
 	signingKey := filepath.Join(workDir(t), "samename", "samename.signing.key")
 	exowodus(t, "export", "--from", samenameURL, "--from-admin-token", sadmin.AccessToken, "--all-users",
-		"--synapse-db", synapseDB, "--synapse-signing-key", signingKey, "--from-appservice-registration", "bridge.yaml", "--archive", dir)
+		"--synapse-db", synapseDB(t, "samename"), "--synapse-signing-key", signingKey, "--from-appservice-registration", "bridge.yaml", "--archive", dir)
 	if _, err := os.Stat(filepath.Join(dir, "rooms", url.PathEscape(local), "events.jsonl")); err != nil {
 		t.Fatalf("local room history not exported: %v", err)
 	}
