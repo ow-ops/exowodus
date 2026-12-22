@@ -162,6 +162,7 @@ type ArchivedRoom struct {
 
 type RoomImportState struct {
 	OriginalEvents bool              `json:"original_events,omitempty"`
+	RelayStarted   bool              `json:"relay_started,omitempty"`
 	NewRoomID      string            `json:"new_room_id"`
 	Replayed       int               `json:"replayed"`
 	Events         map[string]string `json:"events"`

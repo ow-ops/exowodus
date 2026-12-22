@@ -792,6 +792,20 @@ func (im *Importer) ReplayRooms(ctx context.Context, rooms []*archive.ArchivedRo
 			im.roomFailures[room.RoomID] = true
 			continue
 		}
+		relayed, err := im.checkRelayed(ctx, room, rep)
+		if err != nil {
+			rep.fail("replay", room.RoomID, err)
+			im.roomFailures[room.RoomID] = true
+			continue
+		}
+		if relayed {
+			slog.Info("room was already moved through the relay", "room", room.RoomID)
+			im.recordOmittedEvents(room)
+			rep.NewRoomID, rep.KeptRoomID = room.RoomID, true
+			im.rooms[room.RoomID] = room.RoomID
+			delete(im.roomFailures, room.RoomID)
+			continue
+		}
 		r, err := im.newReplay(ctx, room, rep)
 		if err == nil {
 			slog.Info("replaying room", "room", room.RoomID)

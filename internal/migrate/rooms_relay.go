@@ -155,6 +155,12 @@ func (im *Importer) relayRoom(ctx context.Context, room *archive.ArchivedRoom, r
 	if err != nil {
 		return err
 	}
+	if !r.st.RelayStarted {
+		r.st.RelayStarted = true
+		if err := r.save(); err != nil {
+			return err
+		}
+	}
 	if resumed {
 		// An earlier attempt already admitted the relay's events. Authoring
 		// them again would create events the destination never received.
@@ -300,6 +306,38 @@ func joinedOnDestination(ctx context.Context, c *mautrix.Client, roomID, userID 
 		return false, fmt.Errorf("check destination membership: %w", err)
 	}
 	return member.Membership == event.MembershipJoin, nil
+}
+
+// checkRelayed reports whether the relay already moved the room, whose history
+// a replay would post again. It fails if the relay did not finish.
+func (im *Importer) checkRelayed(ctx context.Context, room *archive.ArchivedRoom, rep *RoomReport) (bool, error) {
+	st, err := im.Archive.ReadRoomState(room.RoomID)
+	if err != nil {
+		return false, err
+	}
+	if st.NewRoomID == "" {
+		if !st.RelayStarted || im.Appservice == nil {
+			return false, nil
+		}
+		// The join may have completed without being saved.
+		r, err := im.loadReplay(ctx, room, rep, false)
+		if err != nil {
+			return false, err
+		}
+		owner, _ := r.relayMembers()
+		joiner := r.mapUser(owner)
+		joined, err := joinedOnDestination(ctx, r.as(joiner), room.RoomID, joiner)
+		if err != nil || !joined {
+			return false, err
+		}
+	} else if st.NewRoomID != room.RoomID || st.Replayed > 0 {
+		// A replay saves its position as soon as it has created the room.
+		return false, nil
+	}
+	if !st.Done {
+		return false, errors.New("the relay started moving this room; rerun with --relay-name to finish it")
+	}
+	return true, nil
 }
 
 // removeRelayPower edits the destination's current power levels, which may
