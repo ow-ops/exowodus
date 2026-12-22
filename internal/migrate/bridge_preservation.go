@@ -139,7 +139,10 @@ func (d *SynapseDB) CheckAppserviceQueues(ctx context.Context, bridges []*Bridge
 	if err := d.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(stream_ordering),0) FROM events WHERE stream_ordering > 0`).Scan(&latest); err != nil {
 		return fmt.Errorf("source event stream: %w", err)
 	}
-	if position < latest {
+	// Synapse sends nothing to bridges without a URL, and leaves its position
+	// alone when no bridge has one.
+	pushes := slices.ContainsFunc(bridges, func(b *Bridge) bool { return b.URL != "" })
+	if pushes && position < latest {
 		return fmt.Errorf("Synapse has not caught up with pending bridge messages (%d/%d); close public access, let Synapse send the messages to the bridges, then stop the bridges and take a fresh database backup", position, latest)
 	}
 	for _, b := range bridges {

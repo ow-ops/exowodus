@@ -77,7 +77,11 @@ func TestSynapseBridgeSourceMustDrain(t *testing.T) {
 		}
 	}
 	source := &SynapseDB{db: db}
-	bridges := []*Bridge{{ID: "bridge"}}
+	bridges := []*Bridge{{ID: "bridge", URL: "http://bridge"}}
+	// Synapse never advances its position for bridges without a URL.
+	if err := source.CheckAppserviceQueues(t.Context(), []*Bridge{{ID: "no-url"}}); err != nil {
+		t.Fatalf("bridge without a URL waits for deliveries: %v", err)
+	}
 	if err := source.CheckAppserviceQueues(t.Context(), bridges); err == nil || !strings.Contains(err.Error(), "caught up") {
 		t.Fatalf("dispatcher lag accepted: %v", err)
 	}
