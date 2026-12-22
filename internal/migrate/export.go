@@ -339,8 +339,9 @@ func mediaFile(server, mediaID string) string {
 	return filepath.Join("media", url.PathEscape(server), url.PathEscape(mediaID))
 }
 
-// ExportDeactivated keeps the user ID reserved on the destination.
-func (e *Exporter) ExportDeactivated(userID string) (*archive.User, error) {
+// ExportDeactivated keeps the user ID reserved on the destination, and the
+// account's media.
+func (e *Exporter) ExportDeactivated(ctx context.Context, userID string) (*archive.User, error) {
 	previous, err := e.Archive.ReadUser(userID)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -354,6 +355,9 @@ func (e *Exporter) ExportDeactivated(userID string) (*archive.User, error) {
 		}
 	}
 	u := &archive.User{UserID: userID, Deactivated: true, AccountData: map[string]json.RawMessage{}}
+	if u.Media, err = e.exportMedia(ctx, &Session{UserID: userID, Client: e.Admin}, ""); err != nil {
+		return nil, fmt.Errorf("%s: %w", userID, err)
+	}
 	return u, e.Archive.WriteUser(u)
 }
 

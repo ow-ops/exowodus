@@ -619,7 +619,7 @@ func newExportCmd() *cobra.Command {
 				return ctx.Err()
 			}
 			for _, d := range s.deactivated {
-				_, derr := exp.ExportDeactivated(d.UserID)
+				_, derr := exp.ExportDeactivated(ctx, d.UserID)
 				err = errors.Join(err, derr)
 			}
 			if s.admin != nil {
@@ -963,7 +963,7 @@ over its power level, so invite-only and local-only rooms are kept.`,
 				return ctx.Err()
 			}
 			for _, d := range s.deactivated {
-				u, derr := exp.ExportDeactivated(d.UserID)
+				u, derr := exp.ExportDeactivated(ctx, d.UserID)
 				if derr == nil {
 					users = append(users, u)
 					var rep *migrate.Report

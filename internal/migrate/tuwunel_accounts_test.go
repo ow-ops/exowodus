@@ -346,7 +346,7 @@ func TestExportDeactivatedPreservesRepairedAccount(t *testing.T) {
 		t.Fatal("fixture repair failed")
 	}
 	exp := &Exporter{Archive: a}
-	if _, err := exp.ExportDeactivated(recoveryUser); err != nil {
+	if _, err := exp.ExportDeactivated(t.Context(), recoveryUser); err != nil {
 		t.Fatal(err)
 	}
 	after, err := a.ReadUser(recoveryUser)
