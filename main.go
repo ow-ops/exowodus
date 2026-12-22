@@ -1366,6 +1366,9 @@ func printSummary(out io.Writer, a *archive.Archive, users []*archive.User, repo
 	for _, n := range notes {
 		fmt.Fprintln(out, n)
 	}
+	if help := migrate.InviteHelp(reports); help != "" {
+		fmt.Fprintln(out, "\n"+help)
+	}
 	var hinted bool
 	for _, r := range reports {
 		if !admins[r.SourceUserID] || r.AdminGranted || r.DestUserID == "" {

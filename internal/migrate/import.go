@@ -107,6 +107,24 @@ func (r *Report) fail(step, target string, err error) {
 	r.Failures = append(r.Failures, Failure{Step: step, Target: target, Error: err.Error()})
 }
 
+// InviteHelp lists rooms whose invite Continuwuity refused because Synapse
+// before 1.162 sends stripped invite_room_state.
+func InviteHelp(reports []*Report) string {
+	var rooms strings.Builder
+	for _, r := range reports {
+		for _, f := range r.Failures {
+			if f.Step == "join" && strings.Contains(f.Error, "violates the room event format") {
+				fmt.Fprintf(&rooms, "  %s: %s\n", r.DestUserID, f.Target)
+			}
+		}
+	}
+	if rooms.Len() == 0 {
+		return ""
+	}
+	return "Continuwuity refuses invites from Synapse older than 1.162. Not joined:\n" + rooms.String() +
+		"Have a member on another server invite the new account, or upgrade the source Synapse, then rerun."
+}
+
 // ImportUser runs every phase. Call PrepareUser and FinishUser directly to
 // replay rooms in between.
 func (im *Importer) ImportUser(ctx context.Context, u *archive.User, src *Session) (*Report, error) {
