@@ -275,8 +275,10 @@ exowodus proxy --listen :8080   # behind the old domain's TLS reverse proxy, for
 
 Each old account invites its new account into every room with the same power
 level, so all rooms, including invite-only and local-only ones, keep working
-after the old server shuts down. The new account sees earlier history when the
-room's history visibility allows it (`shared`, the default).
+after the old server shuts down. Invite-only rooms where the old account is not
+an admin need Synapse 1.162 or later, or an invite from another member. The new
+account sees earlier history when the room's history visibility allows it
+(`shared`, the default).
 
 - `--users @a:example.org,@b:example.org` selects a subset of users.
 - Accounts without a known password get a random one, written to
