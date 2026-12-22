@@ -60,8 +60,7 @@ archive. Private encryption keys from a deleted bridge database are not recovere
 	fs := cmd.Flags()
 	fs.StringVar(&dir, "archive", defaultArchiveDir(), "existing archive directory")
 	fs.StringVar(&from, "from", "", "original Synapse client API URL")
-	fs.StringVar(&token, "from-admin-token", configEnv("FROM_ADMIN_TOKEN"), "source admin access token [$EXOWODUS_FROM_ADMIN_TOKEN]")
-	fs.Lookup("from-admin-token").DefValue = ""
+	envVar(fs, &token, "from-admin-token", "FROM_ADMIN_TOKEN", "source admin access token [$EXOWODUS_FROM_ADMIN_TOKEN]")
 	fs.StringVar(&database, "synapse-db", "", "original Synapse SQLite file or PostgreSQL DSN")
 	fs.StringSliceVar(&registrations, "registration", nil, "source bridge registration YAML (repeatable)")
 	for _, name := range []string{"from", "synapse-db", "registration"} {
