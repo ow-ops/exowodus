@@ -205,6 +205,19 @@ func (d *TuwunelDump) compareTimelineExcept(ctx context.Context, roomID string, 
 		}
 		delete(remaining, event.EventID)
 	}
+	for id := range remaining {
+		raw, err := reader.read(ctx, id)
+		if err != nil {
+			return err
+		}
+		event, err := decodeEvent(raw)
+		if err != nil {
+			return err
+		}
+		if hiddenFromClients(event) {
+			delete(remaining, id)
+		}
+	}
 	if len(remaining) != 0 {
 		return fmt.Errorf("%d database timeline events missing from API export", len(remaining))
 	}

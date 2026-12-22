@@ -415,6 +415,9 @@ func verifyOriginalRoomEvents(ctx context.Context, readers []*mautrix.Client, ro
 		if _, duplicate := expected[ev.EventID]; ev.EventID == "" || duplicate {
 			return errors.New("missing or duplicate exported event ID")
 		}
+		if hiddenFromClients(ev) {
+			continue
+		}
 		var want originalFingerprints
 		if want.full, err = originalEventFingerprint(raw); err != nil {
 			return err
@@ -734,6 +737,9 @@ func backfillRoomEvents(ctx context.Context, readers []*mautrix.Client, roomID s
 		}
 		if ev.EventID == "" || missing[ev.EventID] {
 			return 0, errors.New("missing or duplicate exported event ID")
+		}
+		if hiddenFromClients(ev) {
+			continue
 		}
 		missing[ev.EventID] = true
 	}

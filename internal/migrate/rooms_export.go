@@ -341,6 +341,12 @@ func decodeEvent(raw json.RawMessage) (roomEvent, error) {
 	return ev, err
 }
 
+// hiddenFromClients reports events that Continuwuity and Tuwunel leave out of
+// client responses, so reading a room back cannot find them.
+func hiddenFromClients(ev roomEvent) bool {
+	return ev.Type == "org.matrix.dummy_event" && ev.StateKey == nil
+}
+
 func memberTarget(ev roomEvent) string {
 	if ev.Type == "m.room.member" && ev.StateKey != nil {
 		return *ev.StateKey
