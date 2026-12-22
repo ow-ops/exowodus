@@ -231,6 +231,8 @@ type ImportState struct {
 	Status       bool              `json:"status_done,omitempty"`
 	Verified     bool              `json:"verified_done,omitempty"`
 	Knocks       map[string]bool   `json:"knocks_done,omitempty"`
+	// Original join rules of source rooms opened temporarily.
+	JoinRules map[string]json.RawMessage `json:"join_rules,omitempty"`
 }
 
 type Credential struct {
@@ -329,6 +331,9 @@ func (a *Archive) ReadImportState(userID string) (*ImportState, error) {
 	}
 	if s.Devices == nil {
 		s.Devices = map[string]bool{}
+	}
+	if s.JoinRules == nil {
+		s.JoinRules = map[string]json.RawMessage{}
 	}
 	return s, nil
 }

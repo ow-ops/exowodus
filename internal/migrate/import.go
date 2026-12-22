@@ -402,6 +402,7 @@ func (im *Importer) FinishUser(ctx context.Context, job *UserJob, src *Session) 
 	sameServer := job.sameServer()
 	srcServer, destServer := mx.ServerName(u.UserID), mx.ServerName(acct.id)
 	if src != nil && !sameServer {
+		restoreJoinRules(ctx, src.Client, state.JoinRules, save, rep)
 		changed := false
 		for roomID, complete := range state.Rooms {
 			if _, recreated := im.rooms[roomID]; !complete || recreated {
@@ -485,7 +486,7 @@ func (im *Importer) FinishUser(ctx context.Context, job *UserJob, src *Session) 
 					return nil, err
 				}
 			}
-			if err := im.importRoom(ctx, acct, u.UserID, r, src, sameServer, rep); err != nil {
+			if err := im.importRoom(ctx, job, r, src, rep); err != nil {
 				rep.fail("join", r.RoomID, err)
 				continue
 			}
@@ -1123,8 +1124,8 @@ func importPushRules(ctx context.Context, dest *mautrix.Client, u *archive.User,
 
 // importRoom is invited by the old account, else by a migrated member already
 // in the room.
-func (im *Importer) importRoom(ctx context.Context, acct destAccount, srcID string, r archive.Room, src *Session, sameServer bool, rep *Report) error {
-	dest, destID := acct.client, acct.id
+func (im *Importer) importRoom(ctx context.Context, job *UserJob, r archive.Room, src *Session, rep *Report) error {
+	dest, destID, srcID, sameServer := job.acct.client, job.acct.id, job.User.UserID, job.sameServer()
 	via := r.Via
 	if !sameServer {
 		via = append([]string{mx.ServerName(srcID)}, via...)
@@ -1161,7 +1162,7 @@ func (im *Importer) importRoom(ctx context.Context, acct destAccount, srcID stri
 	err := join()
 	if err != nil && live && !invited {
 		slog.Warn("invite rejected, opening room temporarily", "room", r.RoomID)
-		err = withPublicJoinRule(ctx, src.Client, r.RoomID, join)
+		err = withPublicJoinRule(ctx, src.Client, r.RoomID, job.state.JoinRules, func() error { return job.save(im.Archive) }, join)
 	}
 	if err != nil {
 		if ie := errors.Join(inviteErrs...); ie != nil && !invited {
@@ -1206,30 +1207,72 @@ func publishRoom(ctx context.Context, c *mautrix.Client, roomID string) error {
 }
 
 // withPublicJoinRule opens the room while fn runs: Continuwuity rejects
-// Synapse's federated invites, which carry stripped invite_room_state.
-func withPublicJoinRule(ctx context.Context, src *mautrix.Client, roomID string, fn func() error) error {
-	room := id.RoomID(roomID)
-	var original json.RawMessage
-	if err := src.StateEvent(ctx, room, event.StateJoinRules, "", &original); err != nil {
-		return fmt.Errorf("read join rules: %w", err)
+// Synapse's federated invites, which carry stripped invite_room_state. The
+// original rule stays in rules until it is restored.
+func withPublicJoinRule(ctx context.Context, src *mautrix.Client, roomID string, rules map[string]json.RawMessage, save, fn func() error) error {
+	if _, opened := rules[roomID]; !opened {
+		original, rule, err := joinRule(ctx, src, roomID)
+		if err != nil {
+			return err
+		}
+		if rule == "public" {
+			return fn()
+		}
+		rules[roomID] = original
+		if err := save(); err != nil {
+			return err
+		}
 	}
-	var rule struct {
+	_, err := src.SendStateEvent(ctx, id.RoomID(roomID), event.StateJoinRules, "", map[string]string{"join_rule": "public"})
+	if status := mx.Status(err); status >= 400 && status < 500 {
+		delete(rules, roomID)
+		return errors.Join(fmt.Errorf("open room: %w", err), save())
+	}
+	if err != nil {
+		// The room may be open even though the response was lost.
+		err = fmt.Errorf("open room: %w", err)
+	} else {
+		err = fn()
+	}
+	return errors.Join(err, restoreJoinRule(ctx, src, roomID, rules, save))
+}
+
+func joinRule(ctx context.Context, src *mautrix.Client, roomID string) (json.RawMessage, string, error) {
+	var raw json.RawMessage
+	if err := src.StateEvent(ctx, id.RoomID(roomID), event.StateJoinRules, "", &raw); err != nil {
+		return nil, "", fmt.Errorf("read join rules: %w", err)
+	}
+	var content struct {
 		JoinRule string `json:"join_rule"`
 	}
-	if err := json.Unmarshal(original, &rule); err != nil {
-		return err
+	err := json.Unmarshal(raw, &content)
+	return raw, content.JoinRule, err
+}
+
+func restoreJoinRule(ctx context.Context, src *mautrix.Client, roomID string, rules map[string]json.RawMessage, save func() error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := src.SendStateEvent(ctx, id.RoomID(roomID), event.StateJoinRules, "", rules[roomID]); err != nil {
+		return fmt.Errorf("room may still be public; restore join rules to %s: %w", rules[roomID], err)
 	}
-	if rule.JoinRule == "public" {
-		return fn()
+	delete(rules, roomID)
+	return save()
+}
+
+// restoreJoinRules closes rooms an interrupted run left public.
+func restoreJoinRules(ctx context.Context, src *mautrix.Client, rules map[string]json.RawMessage, save func() error, rep *Report) {
+	for _, roomID := range slices.Sorted(maps.Keys(rules)) {
+		_, rule, err := joinRule(ctx, src, roomID)
+		if err == nil && rule == "public" {
+			err = restoreJoinRule(ctx, src, roomID, rules, save)
+		} else if err == nil {
+			delete(rules, roomID)
+			err = save()
+		}
+		if err != nil {
+			rep.fail("join_rules", roomID, err)
+		}
 	}
-	if _, err := src.SendStateEvent(ctx, room, event.StateJoinRules, "", map[string]string{"join_rule": "public"}); err != nil {
-		return fmt.Errorf("open room: %w", err)
-	}
-	fnErr := fn()
-	if _, err := src.SendStateEvent(context.WithoutCancel(ctx), room, event.StateJoinRules, "", original); err != nil {
-		return errors.Join(fnErr, fmt.Errorf("restore join rules to %s: %w", rule.JoinRule, err))
-	}
-	return fnErr
 }
 
 func transferPower(ctx context.Context, src *mautrix.Client, roomID, oldID, newID string) error {
