@@ -9,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -24,11 +26,25 @@ import (
 // mautrix does not define this auth stage.
 const authTypeRegistrationToken mautrix.AuthType = "m.login.registration_token"
 
+// New accepts HTTP(S) URLs and unix:///path/to/socket.
 func New(baseURL, token string) (*mautrix.Client, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	var transport http.RoundTripper
+	if u.Scheme == "unix" {
+		if u.Host != "" || !strings.HasPrefix(u.Path, "/") || u.RawQuery != "" || u.Fragment != "" {
+			return nil, errors.New("socket URL must be unix:///absolute/path")
+		}
+		transport = unixTransport(u.Path)
+		baseURL = "http://localhost"
+	}
 	c, err := mautrix.NewClient(strings.TrimRight(baseURL, "/"), "", token)
 	if err != nil {
 		return nil, err
 	}
+	c.Client.Transport = transport
 	c.Log = zerolog.Nop()
 	c.DefaultHTTPRetries = 5
 	c.RequestHook = func(req *http.Request) {
@@ -37,6 +53,16 @@ func New(baseURL, token string) (*mautrix.Client, error) {
 	}
 	c.ResponseHook = func(req *http.Request, _ *http.Response, _ error, _ time.Duration) { progress.Response(req) }
 	return c, nil
+}
+
+func unixTransport(path string) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}
+	return t
 }
 
 // MustNew is New for URLs already validated.
@@ -51,6 +77,7 @@ func MustNew(baseURL, token string) *mautrix.Client {
 func WithToken(c *mautrix.Client, token string) *mautrix.Client {
 	n := MustNew(c.HomeserverURL.String(), token)
 	n.SpecVersions = c.SpecVersions
+	n.Client.Transport = c.Client.Transport
 	return n
 }
 

@@ -4,6 +4,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -66,15 +67,16 @@ func New(name, origin string, originKey *federation.SigningKey, cachedKeys map[s
 	}
 }
 
-// Trust restricts federation requests to peer, whose key is fetched from keyURL.
-func (rl *Relay) Trust(ctx context.Context, peer, keyURL string) error {
+// Trust restricts federation requests to peer, whose key is fetched through dest.
+func (rl *Relay) Trust(ctx context.Context, peer string, dest *mautrix.Client) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	keyURL := dest.BuildURL(mautrix.BaseURLPath{"_matrix", "key", "v2", "server"})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, keyURL, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := dest.Client.Do(req)
 	if err != nil {
 		return fmt.Errorf("fetch the keys of %s: %w", peer, err)
 	}
@@ -95,7 +97,7 @@ func (rl *Relay) Trust(ctx context.Context, peer, keyURL string) error {
 	cache := federation.NewInMemoryCache()
 	cache.StoreKeys(ctx, &keys)
 	client := federation.NewClient(rl.Name, rl.key, federation.NewInMemoryCache(), exhttp.SensibleClientSettings)
-	client.HTTP.Transport = peerTransport{peer: peer, scheme: req.URL.Scheme, host: req.URL.Host}
+	client.HTTP.Transport = peerTransport{peer: peer, scheme: req.URL.Scheme, host: req.URL.Host, base: dest.Client.Transport}
 	rl.peer = peer
 	rl.auth = federation.NewServerAuth(client, cache, func(federation.XMatrixAuth) string { return rl.Name })
 	rl.sender = client
@@ -103,7 +105,10 @@ func (rl *Relay) Trust(ctx context.Context, peer, keyURL string) error {
 }
 
 // peerTransport sends signed requests to the destination URL already verified by Trust.
-type peerTransport struct{ peer, scheme, host string }
+type peerTransport struct {
+	peer, scheme, host string
+	base               http.RoundTripper
+}
 
 func (t peerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "matrix-federation" || req.URL.Host != t.peer {
@@ -116,7 +121,7 @@ func (t peerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	target := *req.URL
 	target.Scheme, target.Host = t.scheme, t.host
 	forward.URL, forward.Host = &target, t.host
-	return http.DefaultTransport.RoundTrip(forward)
+	return cmp.Or(t.base, http.DefaultTransport).RoundTrip(forward)
 }
 
 func (rl *Relay) UserID() string { return "@exodus:" + rl.Name }

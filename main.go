@@ -476,7 +476,7 @@ type relayFlags struct {
 
 func (f *destFlags) register(cmd *cobra.Command) {
 	fs := cmd.Flags()
-	fs.StringVar(&f.url, "to", "", "Continuwuity client API URL")
+	fs.StringVar(&f.url, "to", "", "Continuwuity client API URL or unix:///path")
 	envVar(fs, &f.token, "to-token", "TO_TOKEN", "access token of an existing destination account (single user only) [$EXOWODUS_TO_TOKEN]")
 	envVar(fs, &f.password, "to-password", "TO_PASSWORD", "password for the destination account (single user only) [$EXOWODUS_TO_PASSWORD]")
 	envVar(fs, &f.regToken, "registration-token", "REGISTRATION_TOKEN", "Continuwuity registration token used to create accounts [$EXOWODUS_REGISTRATION_TOKEN]")
@@ -718,7 +718,7 @@ after replacing Synapse with Continuwuity on the same server name.`,
 			}
 			var rl *relay.Relay
 			if len(rooms) > 0 && relayOpts.name != "" {
-				rl, err = startRelay(ctx, a, dst.url, relayOpts, im)
+				rl, err = startRelay(ctx, a, relayOpts, im)
 				if err != nil {
 					return err
 				}
@@ -1019,7 +1019,7 @@ OIDC, then run this command.`,
 		},
 	}
 	cmd.Flags().StringVar(&dir, "archive", defaultArchiveDir(), "archive directory")
-	cmd.Flags().StringVar(&to, "to", "", "Continuwuity client API URL")
+	cmd.Flags().StringVar(&to, "to", "", "Continuwuity client API URL or unix:///path")
 	envVar(cmd.Flags(), &adminToken, "to-admin-token", "TO_ADMIN_TOKEN", "access token of a Continuwuity server admin [$EXOWODUS_TO_ADMIN_TOKEN]")
 	_ = cmd.MarkFlagRequired("to")
 	return cmd
@@ -1087,7 +1087,7 @@ Without --upstream it only serves archived media, for a retired server name.`,
 	}
 	cmd.Flags().StringVar(&dir, "archive", defaultArchiveDir(), "archive directory")
 	cmd.Flags().StringVar(&listen, "listen", ":8008", "address to listen on")
-	cmd.Flags().StringVar(&upstream, "upstream", "", "Continuwuity URL to forward to")
+	cmd.Flags().StringVar(&upstream, "upstream", "", "Continuwuity URL or unix:///path to forward to")
 	envVar(cmd.Flags(), &pepper, "synapse-password-pepper", "SYNAPSE_PASSWORD_PEPPER", "Synapse password_config.pepper, if set [$EXOWODUS_SYNAPSE_PASSWORD_PEPPER]")
 	envVar(cmd.Flags(), &macaroonSecret, "synapse-macaroon-secret", "SYNAPSE_MACAROON_SECRET", "Synapse macaroon_secret_key (or registration_shared_secret if unset), to keep guests logged in [$EXOWODUS_SYNAPSE_MACAROON_SECRET]")
 	cmd.Flags().StringVar(&masConfig, "mas-config", "", "MAS configuration file, for password schemes with a secret or Unicode normalization")
@@ -1198,7 +1198,7 @@ func retryJoins(ctx context.Context, im *migrate.Importer, users []*archive.User
 }
 
 // The relay only answers the destination server, whose key comes from --to.
-func startRelay(ctx context.Context, a *archive.Archive, destURL string, f relayFlags, im *migrate.Importer) (*relay.Relay, error) {
+func startRelay(ctx context.Context, a *archive.Archive, f relayFlags, im *migrate.Importer) (*relay.Relay, error) {
 	raw, err := a.SigningKey()
 	if err != nil {
 		return nil, err
@@ -1218,7 +1218,7 @@ func startRelay(ctx context.Context, a *archive.Archive, destURL string, f relay
 		return nil, err
 	}
 	rl := relay.New(f.name, a.Manifest.ServerName, key, keys)
-	if err := rl.Trust(ctx, im.Admin.ServerName(), strings.TrimRight(destURL, "/")+"/_matrix/key/v2/server"); err != nil {
+	if err := rl.Trust(ctx, im.Admin.ServerName(), im.Dest); err != nil {
 		return nil, err
 	}
 	return rl, rl.Start(f.listen, f.cert, f.key)

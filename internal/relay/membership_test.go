@@ -13,6 +13,8 @@ import (
 	"maunium.net/go/mautrix/federation"
 	"maunium.net/go/mautrix/federation/pdu"
 	"maunium.net/go/mautrix/id"
+
+	"exowodus/internal/mx"
 )
 
 func TestRelayInvitations(t *testing.T) {
@@ -23,7 +25,7 @@ func TestRelayInvitations(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(key.GenerateKeyResponse(peer, nil))
 	}))
 	defer keys.Close()
-	if err := rl.Trust(t.Context(), peer, keys.URL); err != nil {
+	if err := rl.Trust(t.Context(), peer, mx.MustNew(keys.URL, "")); err != nil {
 		t.Fatal(err)
 	}
 	api := httptest.NewServer(rl.handler())

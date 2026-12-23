@@ -229,7 +229,7 @@ func TestOrdinaryMemberRestoresRoomThroughTrustedRelay(t *testing.T) {
 			defer api.Close()
 			r.im.Appservice.client = mx.MustNew(api.URL, "as-token")
 			r.im.Admin = &ContinuwuityAdmin{client: mx.MustNew(api.URL, "admin-token"), bot: "@conduit:example.org", room: "!admins:example.org"}
-			if err := rl.Trust(t.Context(), "example.org", api.URL+"/_matrix/key/v2/server"); err != nil {
+			if err := rl.Trust(t.Context(), "example.org", mx.MustNew(api.URL, "")); err != nil {
 				t.Fatal(err)
 			}
 			reports, rest := r.im.RelayRooms(t.Context(), []*archive.ArchivedRoom{r.room}, rl)
@@ -407,7 +407,7 @@ func TestEnsureRelayJoinedInvitesWhenJoinIsForbidden(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	if err := rl.Trust(t.Context(), "example.org", api.URL+"/_matrix/key/v2/server"); err != nil {
+	if err := rl.Trust(t.Context(), "example.org", mx.MustNew(api.URL, "")); err != nil {
 		t.Fatal(err)
 	}
 	c := mx.As(mx.MustNew(api.URL, "as-token"), member)

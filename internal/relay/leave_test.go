@@ -3,8 +3,11 @@ package relay
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +16,8 @@ import (
 	"maunium.net/go/mautrix/federation"
 	"maunium.net/go/mautrix/federation/pdu"
 	"maunium.net/go/mautrix/id"
+
+	"exowodus/internal/mx"
 )
 
 // destinationFixture serves make_join/make_leave templates referencing
@@ -59,7 +64,7 @@ func destinationFixture(t *testing.T, version string, edit func(map[string]any))
 	auth := federation.NewServerAuth(nil, cache, func(federation.XMatrixAuth) string { return peer })
 	peerKey := federation.GenerateSigningKey()
 	var sent []*pdu.PDU
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	api := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if req.URL.Path == "/_matrix/key/v2/server" {
 			_ = json.NewEncoder(w).Encode(peerKey.GenerateKeyResponse(peer, nil))
@@ -117,8 +122,22 @@ func destinationFixture(t *testing.T, version string, edit func(map[string]any))
 		sent = append(sent, p)
 		_, _ = w.Write([]byte(`{}`))
 	}))
+	// t.TempDir can exceed the socket path limit on macOS.
+	dir, err := os.MkdirTemp("", "exo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "hs.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = api.Listener.Close()
+	api.Listener = listener
+	api.Start()
 	t.Cleanup(api.Close)
-	if err := rl.Trust(t.Context(), peer, api.URL+"/_matrix/key/v2/server"); err != nil {
+	if err := rl.Trust(t.Context(), peer, mx.MustNew("unix://"+socket, "")); err != nil {
 		t.Fatal(err)
 	}
 	return rl, roomID, &sent

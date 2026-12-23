@@ -163,7 +163,7 @@ same archive and registration. It does not restore a deleted bridge database.`,
 	fs := cmd.Flags()
 	fs.StringVar(&dir, "archive", defaultArchiveDir(), "archive used for the completed import")
 	fs.StringVar(&registration, "registration", "", "bridge registration YAML, with its original delivery URL")
-	fs.StringVar(&to, "to", "", "Continuwuity client API URL")
+	fs.StringVar(&to, "to", "", "Continuwuity client API URL or unix:///path")
 	envVar(fs, &token, "to-admin-token", "TO_ADMIN_TOKEN", "Continuwuity admin access token [$EXOWODUS_TO_ADMIN_TOKEN]")
 	fs.StringVar(&listen, "listen", ":8011", "temporary bridge filter listen address")
 	fs.StringVar(&publicURL, "public-url", "", "filter URL reachable from Continuwuity")

@@ -152,8 +152,8 @@ func New(a *archive.Archive, upstream *url.URL, pepper string, macaroonKey []byt
 			p.Close()
 			return nil, err
 		}
-		p.rp = &httputil.ReverseProxy{ModifyResponse: p.inboxResponse, ErrorHandler: upstreamError, Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(upstream)
+		p.rp = &httputil.ReverseProxy{Transport: p.upstream.Client.Transport, ModifyResponse: p.inboxResponse, ErrorHandler: upstreamError, Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(p.upstream.HomeserverURL)
 			pr.SetXForwarded()
 			pr.Out.Host = pr.In.Host
 		}}

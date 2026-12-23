@@ -58,7 +58,7 @@ Stop any running import before using this command.`,
 		},
 	}
 	cmd.Flags().StringVar(&dir, "archive", defaultArchiveDir(), "archive directory")
-	cmd.Flags().StringVar(&to, "to", "", "Continuwuity client API URL")
+	cmd.Flags().StringVar(&to, "to", "", "Continuwuity client API URL or unix:///path")
 	cmd.Flags().StringVar(&user, "user", "", "archived user ID whose destination password is known")
 	_ = cmd.MarkFlagRequired("to")
 	_ = cmd.MarkFlagRequired("user")

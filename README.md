@@ -89,6 +89,10 @@ Good to know:
 
 ## Usage
 
+If Continuwuity listens on a Unix socket, pass its absolute path as
+`unix:///run/continuwuity/continuwuity.sock` to `--to` and `proxy --upstream`.
+Exowodus needs read and write access to the socket.
+
 ### Taking the source offline for migration
 
 Keep the homeserver running for Exowodus, but prevent new messages and account

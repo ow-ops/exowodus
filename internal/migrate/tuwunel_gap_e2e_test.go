@@ -242,7 +242,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 				t.Fatal(err)
 			}
 			rl := relay.New("host.docker.internal:38321", "example.org", key, map[string][]json.RawMessage{"example.org": {destinationKeys}})
-			if err := rl.Trust(ctx, "example.org", target+"/_matrix/key/v2/server"); err != nil {
+			if err := rl.Trust(ctx, "example.org", mx.MustNew(target, "")); err != nil {
 				t.Fatal(err)
 			}
 			if err := rl.Start(":38321", "", ""); err != nil {

@@ -53,7 +53,7 @@ Use the original MAS database and archive, then restart the proxy.`,
 		},
 	}
 	cmd.Flags().StringVar(&dir, "archive", defaultArchiveDir(), "archive directory used for import")
-	cmd.Flags().StringVar(&to, "to", "", "Continuwuity client API URL")
+	cmd.Flags().StringVar(&to, "to", "", "Continuwuity client API URL or unix:///path")
 	envVar(cmd.Flags(), &database, "mas-db", "MAS_DB", "original MAS PostgreSQL database [$EXOWODUS_MAS_DB]")
 	_ = cmd.MarkFlagRequired("to")
 	return cmd
