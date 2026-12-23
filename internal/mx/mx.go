@@ -3,6 +3,7 @@ package mx
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/id"
+	"maunium.net/go/mautrix/oauth"
 
 	"exowodus/internal/progress"
 )
@@ -159,6 +161,42 @@ func LoginDevice(ctx context.Context, c *mautrix.Client, user, password, deviceI
 	n := WithToken(c, resp.AccessToken)
 	n.UserID, n.DeviceID = resp.UserID, resp.DeviceID
 	return n, nil
+}
+
+// LoginOAuth waits for the user to approve the login in a browser. The returned
+// client renews its own token.
+func LoginOAuth(ctx context.Context, c *mautrix.Client) (*mautrix.Client, error) {
+	n := WithToken(c, "")
+	// mautrix calls this on every renewal.
+	n.SaveNewToken = func(context.Context, string, string, time.Time) error { return nil }
+	if _, err := n.OAuthRegisterClient(ctx, &oauth.ClientMetadata{
+		ClientName: "exowodus",
+		ClientURI:  "https://git.ow-ops.eu/ow-ops/exowodus",
+		GrantTypes: []oauth.GrantType{oauth.GrantTypeDeviceCode, oauth.GrantTypeRefreshToken},
+	}); err != nil {
+		return nil, err
+	}
+	code, err := n.OAuthGenerateDeviceCode(ctx, oauth.GenerateDeviceCodeParams{
+		Scopes: oauth.ScopeList{oauth.ScopeClientAPI, oauth.ScopeDevice(id.DeviceID("EXOWODUS_" + rand.Text()))},
+	})
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("open this URL to approve the login", "url", code.VerificationURIComplete)
+	for {
+		_, err := n.OAuthPollDeviceCode(ctx, oauth.PollDeviceCodeParams{DeviceCode: code.DeviceCode, StoreCredentials: true})
+		if err == nil {
+			return n, nil
+		}
+		if !errors.Is(err, mautrix.ErrOAuthAuthorizationPending) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 // Register completes the registration token and dummy auth stages.

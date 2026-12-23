@@ -299,6 +299,10 @@ exowodus migrate --from https://matrix-client.matrix.org --from-token "$TOKEN" \
   --to https://matrix.example.org --registration-token "$REG" --to-password "$NEW_PASSWORD"
 ```
 
+If the new account already exists and its server uses OAuth, replace
+`--registration-token` and `--to-password` with `--to-oauth` and open the logged
+URL. A token copied from a client expires after an hour.
+
 ### Synapse with MAS
 
 Add `--from-mas-url` and `--from-mas-token`:

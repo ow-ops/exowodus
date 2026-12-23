@@ -467,6 +467,7 @@ func (s *source) Close() {
 
 type destFlags struct {
 	url, token, password, regToken, adminToken string
+	oauth                                      bool
 	bridges                                    []string
 }
 
@@ -478,17 +479,18 @@ func (f *destFlags) register(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.StringVar(&f.url, "to", "", "Continuwuity client API URL or unix:///path")
 	envVar(fs, &f.token, "to-token", "TO_TOKEN", "access token of an existing destination account (single user only) [$EXOWODUS_TO_TOKEN]")
+	fs.BoolVar(&f.oauth, "to-oauth", false, "log in to an existing destination account in a browser (single user only)")
 	envVar(fs, &f.password, "to-password", "TO_PASSWORD", "password for the destination account (single user only) [$EXOWODUS_TO_PASSWORD]")
 	envVar(fs, &f.regToken, "registration-token", "REGISTRATION_TOKEN", "Continuwuity registration token used to create accounts [$EXOWODUS_REGISTRATION_TOKEN]")
 	envVar(fs, &f.adminToken, "to-admin-token", "TO_ADMIN_TOKEN", "access token of a Continuwuity server admin, to restore admin rights and recreate local-only rooms [$EXOWODUS_TO_ADMIN_TOKEN]")
 	fs.StringSliceVar(&f.bridges, "appservice-registration", nil, "registration YAML of a source appservice (bridge) to move along, same server name only (repeatable)")
 	_ = cmd.MarkFlagRequired("to")
-	cmd.MarkFlagsMutuallyExclusive("to-token", "to-password")
+	cmd.MarkFlagsMutuallyExclusive("to-token", "to-password", "to-oauth")
 }
 
 func (f *destFlags) importer(ctx context.Context, a *archive.Archive, migrated map[string]bool) (*migrate.Importer, error) {
-	if (f.token != "" || f.password != "") && len(migrated) != 1 {
-		return nil, errors.New("--to-token and --to-password can only be used when migrating a single user")
+	if (f.token != "" || f.password != "" || f.oauth) && len(migrated) != 1 {
+		return nil, errors.New("--to-token, --to-password and --to-oauth can only be used when migrating a single user")
 	}
 	dest, err := mx.New(f.url, "")
 	if err != nil {
@@ -519,6 +521,12 @@ func (f *destFlags) importer(ctx context.Context, a *archive.Archive, migrated m
 			return nil, err
 		}
 		im.Bridges = append(im.Bridges, b)
+	}
+	if f.oauth {
+		if im.DestOAuth, err = mx.LoginOAuth(ctx, dest); err != nil {
+			return nil, fmt.Errorf("--to-oauth: %w", err)
+		}
+		im.DestToken = im.DestOAuth.AccessToken
 	}
 	return im, nil
 }

@@ -37,7 +37,9 @@ type Importer struct {
 	Archive              *archive.Archive
 	Dest                 *mautrix.Client
 	// Without DestToken or DestPassword, accounts get generated passwords.
-	DestToken          string
+	DestToken string
+	// DestOAuth refreshes DestToken when set.
+	DestOAuth          *mautrix.Client
 	DestPassword       string
 	RegistrationToken  string
 	AdoptExistingUsers map[string]bool
@@ -406,6 +408,11 @@ func (im *Importer) Close(ctx context.Context) {
 		}
 	}
 	im.sessions = nil
+	if im.DestOAuth != nil {
+		if err := im.DestOAuth.OAuthRevokeToken(ctx); err != nil {
+			slog.Warn("could not log out", "err", err)
+		}
+	}
 }
 
 func (im *Importer) FinishUser(ctx context.Context, job *UserJob, src *Session) (*Report, error) {
@@ -947,7 +954,10 @@ func (im *Importer) destSession(ctx context.Context, u *archive.User) (destAccou
 // login also returns the account's password, when known.
 func (im *Importer) login(ctx context.Context, u *archive.User) (*mautrix.Client, string, error) {
 	if im.DestToken != "" {
-		c := mx.WithToken(im.Dest, im.DestToken)
+		c := im.DestOAuth
+		if c == nil {
+			c = mx.WithToken(im.Dest, im.DestToken)
+		}
 		who, err := c.Whoami(ctx)
 		if err != nil {
 			return nil, "", err
