@@ -79,6 +79,8 @@ github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
 github.com/pilinux/argon2 v0.25.0 h1:VFEAqYg8gHL587Ogj/jgg0noGr7xu14s8XTYKRjY218=
 github.com/pilinux/argon2 v0.25.0/go.mod h1:oM8/bqf2X8X6yUrHx1L4Viy7RGIbrJ8QgZBTmhkw7Wg=
+github.com/pilinux/argon2 v0.28.0 h1:EY5eYO5+rcnFRyr+xj19JKXqIl4RQsWzGIdno5WecNI=
+github.com/pilinux/argon2 v0.28.0/go.mod h1:gV5NSIzi0XmBj3DguVhprAiF69Y1Aijh66E+gh14z2g=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
