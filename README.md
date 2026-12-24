@@ -430,6 +430,12 @@ address and `--relay-listen 0.0.0.0:8448`. `127.0.0.1` points inside the contain
 For public port 443, use `--relay-name relay.example.net:443` or provide federation
 delegation separately. Exowodus does not serve `/.well-known/matrix/server`.
 See the [Traefik example](docs/tuwunel.md#relay-behind-traefik).
+With nginx on the same host:
+
+```nginx
+proxy_pass https://127.0.0.1:8448;
+proxy_ssl_verify off;
+```
 
 While import is running, test the local listener and public route:
 
