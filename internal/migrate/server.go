@@ -320,6 +320,10 @@ func (im *Importer) ImportServer(ctx context.Context) ([]string, []Failure) {
 	return notes, failures
 }
 
+// Saving rewrites every delivered key. Messages sent again after a crash keep
+// their transaction IDs.
+const toDeviceSaveInterval = 1000
+
 // Local senders use the appservice; the proxy delivers remote senders' messages.
 func (im *Importer) deliverToDevice(ctx context.Context, srv *archive.Server, state *archive.ServerImportState, failures *[]Failure) []string {
 	if srv.ToDeviceCount() == 0 {
@@ -330,7 +334,13 @@ func (im *Importer) deliverToDevice(ctx context.Context, srv *archive.Server, st
 		return []string{fmt.Sprintf("%d undelivered to-device messages dropped: devices do not carry over to a new server name", srv.ToDeviceCount())}
 	}
 	local := func(userID string) bool { return mx.ServerName(userID) == server }
-	var remote int
+	var remote, unsaved int
+	save := func() {
+		if err := im.Archive.WriteServerState(state); err != nil {
+			*failures = append(*failures, Failure{Step: "to_device", Error: err.Error()})
+		}
+		unsaved = 0
+	}
 	type recipient struct {
 		devices map[string]bool
 		err     error
@@ -382,9 +392,12 @@ func (im *Importer) deliverToDevice(ctx context.Context, srv *archive.Server, st
 			continue
 		}
 		state.ToDevice[m.Key] = true
-		if err := im.Archive.WriteServerState(state); err != nil {
-			*failures = append(*failures, Failure{Step: "to_device", Target: m.Key, Error: err.Error()})
+		if unsaved++; unsaved >= toDeviceSaveInterval {
+			save()
 		}
+	}
+	if unsaved > 0 {
+		save()
 	}
 	if remote > 0 {
 		if err := im.Archive.UpgradeFormat(); err != nil {
