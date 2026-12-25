@@ -269,7 +269,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 					}
 				}
 				if tc.gap {
-					_, err := backfillRoomEvents(ctx, []*mautrix.Client{as.As(alice)}, roomID, a.RoomEventsIter(roomID))
+					_, err := backfillRoomEvents(ctx, []roomReader{{client: as.As(alice)}}, roomID, a.RoomEventsIter(roomID))
 					var incomplete *incompleteBackfillError
 					if !errors.As(err, &incomplete) || !incomplete.reachedCreate || len(incomplete.missing) != 1 || !incomplete.missing[skipped] {
 						t.Fatalf("earlier attempt did not leave the expected gap: %v", err)

@@ -76,6 +76,9 @@ type Importer struct {
 	published map[string]bool
 	// members invite later users locally, avoiding federated invites.
 	members map[string][]destAccount
+	power   map[string]*event.PowerLevelsEventContent
+	// registered holds the ghosts and puppets registered by this run.
+	registered map[string]bool
 }
 
 type destAccount struct {
@@ -1186,11 +1189,11 @@ func (im *Importer) importRoom(ctx context.Context, job *UserJob, r archive.Room
 		invited = err == nil
 		inviteErrs = append(inviteErrs, err)
 	}
-	for _, m := range im.members[r.RoomID] {
-		if invited {
-			break
+	if members := im.members[r.RoomID]; !invited && len(members) > 0 {
+		inviter, err := im.roomInviter(ctx, r.RoomID, members)
+		if err == nil {
+			err = invite(inviter.client)
 		}
-		err := invite(m.client)
 		invited = err == nil
 		inviteErrs = append(inviteErrs, err)
 	}
@@ -1217,6 +1220,36 @@ func (im *Importer) importRoom(ctx context.Context, job *UserJob, r archive.Room
 		}
 	}
 	return nil
+}
+
+// roomInviter returns the member with the most power: if it cannot invite, no
+// other member can.
+func (im *Importer) roomInviter(ctx context.Context, roomID string, members []destAccount) (destAccount, error) {
+	power, ok := im.power[roomID]
+	if !ok {
+		power = &event.PowerLevelsEventContent{}
+		c := members[0].client
+		if err := c.StateEvent(ctx, id.RoomID(roomID), event.StatePowerLevels, "", power); err != nil && !errors.Is(err, mautrix.MNotFound) {
+			return destAccount{}, fmt.Errorf("read power levels: %w", err)
+		}
+		// Creators have power outside the power levels from room version 12.
+		create, err := c.FullStateEvent(ctx, id.RoomID(roomID), event.StateCreate, "")
+		if err != nil {
+			return destAccount{}, fmt.Errorf("read room creator: %w", err)
+		}
+		power.CreateEvent = create
+		if im.power == nil {
+			im.power = map[string]*event.PowerLevelsEventContent{}
+		}
+		im.power[roomID] = power
+	}
+	best := members[0]
+	for _, m := range members[1:] {
+		if power.GetUserLevel(id.UserID(m.id)) > power.GetUserLevel(id.UserID(best.id)) {
+			best = m
+		}
+	}
+	return best, nil
 }
 
 func setRoomAccountData(ctx context.Context, dest *mautrix.Client, roomID, typ string, content json.RawMessage) error {

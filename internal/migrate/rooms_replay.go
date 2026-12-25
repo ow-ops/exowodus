@@ -300,18 +300,26 @@ func (r *replay) ensureJoined(ctx context.Context, userID string) error {
 
 // registerGhosts recreates deactivated users and puppets from the history.
 func (r *replay) registerGhosts(ctx context.Context) error {
+	if r.im.registered == nil {
+		r.im.registered = map[string]bool{}
+	}
 	for _, g := range r.room.Ghosts {
-		if r.puppets[g] {
+		if r.puppets[g] || r.im.registered[g] {
 			continue
 		}
 		if err := r.im.Appservice.Register(ctx, g); err != nil {
 			return err
 		}
+		r.im.registered[g] = true
 	}
 	for _, p := range slices.Sorted(maps.Keys(r.puppets)) {
+		if r.im.registered[p] {
+			continue
+		}
 		if err := registerAppserviceUser(ctx, r.im.bridgeFor(p).client, p); err != nil {
 			return err
 		}
+		r.im.registered[p] = true
 	}
 	return nil
 }

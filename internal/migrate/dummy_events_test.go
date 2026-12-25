@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"maunium.net/go/mautrix"
-
 	"exowodus/internal/mx"
 )
 
@@ -36,7 +34,7 @@ func TestRelayAcceptsHiddenDummyEvents(t *testing.T) {
 				_, _ = w.Write([]byte(`{"end":"next","chunk":[` + tc.served + `]}`))
 			}))
 			defer api.Close()
-			readers := []*mautrix.Client{mx.MustNew(api.URL, "token")}
+			readers := []roomReader{{client: mx.MustNew(api.URL, "token")}}
 			archived := []json.RawMessage{json.RawMessage(testCreateEvent), json.RawMessage(testDummyEvent), json.RawMessage(testLaterEvent)}
 			_, backfillErr := backfillRoomEvents(t.Context(), readers, "!room:example.org", roomEventSequence(archived))
 			verifyErr := verifyOriginalRoomEvents(t.Context(), readers, "!room:example.org", "10", roomEventSequence(archived))

@@ -269,12 +269,18 @@ func (im *Importer) relayRoom(ctx context.Context, room *archive.ArchivedRoom, r
 	return r.save()
 }
 
+// roomReader reads a room as an archived user's destination account.
+type roomReader struct {
+	user   string
+	client *mautrix.Client
+}
+
 // relayReaders returns the joining member first, then the other migrated members.
-func (r *replay) relayReaders(owner string, members []string) []*mautrix.Client {
-	readers := []*mautrix.Client{r.as(r.mapUser(owner))}
+func (r *replay) relayReaders(owner string, members []string) []roomReader {
+	readers := []roomReader{{owner, r.as(r.mapUser(owner))}}
 	for _, m := range members {
 		if m != owner {
-			readers = append(readers, r.as(r.mapUser(m)))
+			readers = append(readers, roomReader{m, r.as(r.mapUser(m))})
 		}
 	}
 	return readers
@@ -393,13 +399,13 @@ func ensureRelayJoined(ctx context.Context, c *mautrix.Client, roomID string, rl
 }
 
 func verifyOriginalRoom(ctx context.Context, c *mautrix.Client, roomID, version string, events []json.RawMessage) error {
-	return verifyOriginalRoomEvents(ctx, []*mautrix.Client{c}, roomID, version, roomEventSequence(events))
+	return verifyOriginalRoomEvents(ctx, []roomReader{{client: c}}, roomID, version, roomEventSequence(events))
 }
 
 // originalFingerprints holds an event's fields as exported, and as redacted.
 type originalFingerprints struct{ full, redacted [sha256.Size]byte }
 
-func verifyOriginalRoomEvents(ctx context.Context, readers []*mautrix.Client, roomID, version string, events iter.Seq2[json.RawMessage, error]) error {
+func verifyOriginalRoomEvents(ctx context.Context, readers []roomReader, roomID, version string, events iter.Seq2[json.RawMessage, error]) error {
 	expected := map[string]originalFingerprints{}
 	for raw, err := range events {
 		if err != nil {
@@ -432,7 +438,9 @@ func verifyOriginalRoomEvents(ctx context.Context, readers []*mautrix.Client, ro
 	}
 	var mismatch error
 	done := func() bool { return mismatch != nil || len(expected) == 0 }
-	_, err := readRoom(ctx, readers, roomID, func(ev *event.Event) bool {
+	absent := func(eventID string) bool { _, ok := expected[eventID]; return ok }
+	emptied := map[string]emptiedEvent{}
+	_, err := readRoom(ctx, readers, roomID, events, absent, func(ev *event.Event) bool {
 		want, ok := expected[string(ev.ID)]
 		if !ok {
 			return done()
@@ -446,14 +454,17 @@ func verifyOriginalRoomEvents(ctx context.Context, readers []*mautrix.Client, ro
 		// A checkpoint export omits later redactions that other servers in
 		// the room can still deliver.
 		accepted := got == want.full || ev.Unsigned.RedactedBecause != nil && got == want.redacted
-		if fieldErr == nil && !accepted {
-			accepted, fieldErr = restoresOriginalContent(events, string(ev.ID), ev.Content.VeryRaw, got)
-		}
-		if fieldErr != nil || !accepted {
+		if fieldErr != nil {
 			mismatch = fmt.Errorf("original event %s differs on the destination", ev.ID)
 			return true
 		}
 		delete(expected, string(ev.ID))
+		if !accepted {
+			emptied[string(ev.ID)] = emptiedEvent{ev.Content.VeryRaw, got}
+			if len(emptied) >= maxEmptiedEvents {
+				mismatch = checkEmptiedEvents(events, emptied)
+			}
+		}
 		return done()
 	}, done)
 	if err != nil {
@@ -461,6 +472,9 @@ func verifyOriginalRoomEvents(ctx context.Context, readers []*mautrix.Client, ro
 	}
 	if mismatch != nil {
 		return mismatch
+	}
+	if err := checkEmptiedEvents(events, emptied); err != nil {
+		return err
 	}
 	if len(expected) != 0 {
 		missing := map[string]bool{}
@@ -472,42 +486,72 @@ func verifyOriginalRoomEvents(ctx context.Context, readers []*mautrix.Client, ro
 	return nil
 }
 
-// restoresOriginalContent reports whether the destination holds the original
-// content of an archived event that the source had emptied: its other fields
-// match and the content reproduces the archived content hash.
-func restoresOriginalContent(events iter.Seq2[json.RawMessage, error], eventID string, content json.RawMessage, got [sha256.Size]byte) (bool, error) {
+// emptiedEvent is a destination event whose content differs from the archive.
+type emptiedEvent struct {
+	content     json.RawMessage
+	fingerprint [sha256.Size]byte
+}
+
+// maxEmptiedEvents bounds the contents held between passes over the archive.
+const maxEmptiedEvents = 1000
+
+// checkEmptiedEvents accepts events the source had emptied if the destination
+// holds their original content: the other fields match and the content
+// reproduces the archived content hash.
+func checkEmptiedEvents(events iter.Seq2[json.RawMessage, error], emptied map[string]emptiedEvent) error {
+	if len(emptied) == 0 {
+		return nil
+	}
 	for raw, err := range events {
 		if err != nil {
-			return false, err
+			return err
 		}
 		var archived map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &archived); err != nil {
-			return false, err
+			return err
 		}
-		var archivedID string
-		if err := json.Unmarshal(archived["event_id"], &archivedID); err != nil || archivedID != eventID {
+		var eventID string
+		if err := json.Unmarshal(archived["event_id"], &eventID); err != nil {
+			return err
+		}
+		got, ok := emptied[eventID]
+		if !ok {
 			continue
 		}
-		archived["content"] = content
-		candidate, err := json.Marshal(archived)
+		restored, err := restoresOriginalContent(archived, got)
 		if err != nil {
-			return false, err
+			return err
 		}
-		if fingerprint, err := originalEventFingerprint(candidate); err != nil || fingerprint != got {
-			return false, err
+		if !restored {
+			return fmt.Errorf("original event %s differs on the destination", eventID)
 		}
-		delete(archived, "event_id")
-		delete(archived, "unsigned")
-		if candidate, err = json.Marshal(archived); err != nil {
-			return false, err
+		delete(emptied, eventID)
+		if len(emptied) == 0 {
+			break
 		}
-		p, err := relay.ParsePDU(candidate)
-		if err != nil {
-			return false, err
-		}
-		return p.Hashes != nil && p.VerifyContentHash(), nil
 	}
-	return false, nil
+	return nil
+}
+
+func restoresOriginalContent(archived map[string]json.RawMessage, got emptiedEvent) (bool, error) {
+	archived["content"] = got.content
+	candidate, err := json.Marshal(archived)
+	if err != nil {
+		return false, err
+	}
+	if fingerprint, err := originalEventFingerprint(candidate); err != nil || fingerprint != got.fingerprint {
+		return false, err
+	}
+	delete(archived, "event_id")
+	delete(archived, "unsigned")
+	if candidate, err = json.Marshal(archived); err != nil {
+		return false, err
+	}
+	p, err := relay.ParsePDU(candidate)
+	if err != nil {
+		return false, err
+	}
+	return p.Hashes != nil && p.VerifyContentHash(), nil
 }
 
 // redactedEventFingerprint applies the room version's redaction rules to content.
@@ -691,23 +735,38 @@ func paginateBack(ctx context.Context, c *mautrix.Client, roomID string, found f
 
 // backfillRoom requires both the create event and every exported timeline event.
 func backfillRoom(ctx context.Context, c *mautrix.Client, roomID string, events []json.RawMessage) (int, error) {
-	return backfillRoomEvents(ctx, []*mautrix.Client{c}, roomID, roomEventSequence(events))
+	return backfillRoomEvents(ctx, []roomReader{{client: c}}, roomID, roomEventSequence(events))
 }
 
-// readRoom pages back as each reader until done. The first reader triggers
-// backfill; the others see events that history visibility hides from it.
-// It returns the number of events the first reader saw.
-func readRoom(ctx context.Context, readers []*mautrix.Client, roomID string, found func(*event.Event) bool, done func() bool) (int, error) {
-	var seen int
-	for i, c := range readers {
-		count, _, err := paginateBack(ctx, c, roomID, found, i == 0)
-		if i == 0 {
-			seen = count
+// readRoom pages back as the first reader, which triggers backfill, then as
+// other members who could see the events still missing. It returns the number
+// of events the first reader saw.
+func readRoom(ctx context.Context, readers []roomReader, roomID string, events iter.Seq2[json.RawMessage, error], missing func(string) bool, found func(*event.Event) bool, done func() bool) (int, error) {
+	first := readers[0].client
+	seen, _, err := paginateBack(ctx, first, roomID, found, true)
+	if err != nil || done() || len(readers) == 1 {
+		return seen, err
+	}
+	members, err := first.JoinedMembers(ctx, id.RoomID(roomID))
+	// The first reader may have left since an earlier import attempt.
+	left := errors.Is(err, mautrix.MForbidden)
+	if err != nil && !left {
+		return seen, err
+	}
+	joined := map[string]*mautrix.Client{}
+	for _, r := range readers[1:] {
+		if left {
+			joined[r.user] = r.client
+		} else if _, ok := members.Joined[r.client.UserID]; ok {
+			joined[r.user] = r.client
 		}
-		if errors.Is(err, mautrix.MForbidden) && i > 0 {
-			continue
-		}
-		if err != nil {
+	}
+	others, err := readersFor(events, missing, joined)
+	if err != nil {
+		return seen, err
+	}
+	for _, c := range others {
+		if _, _, err := paginateBack(ctx, c, roomID, found, false); err != nil && !errors.Is(err, mautrix.MForbidden) {
 			return seen, err
 		}
 		if done() {
@@ -715,6 +774,71 @@ func readRoom(ctx context.Context, readers []*mautrix.Client, roomID string, fou
 		}
 	}
 	return seen, nil
+}
+
+// readersFor picks members who could see each missing event under the room's
+// history visibility, reusing them for as many events as possible. It prefers
+// the sender, who cannot have ignored their own messages.
+func readersFor(events iter.Seq2[json.RawMessage, error], missing func(string) bool, readers map[string]*mautrix.Client) ([]*mautrix.Client, error) {
+	membershipOf := map[string]string{}
+	// Members without a membership event in the timeline joined before it.
+	for userID := range readers {
+		membershipOf[userID] = "join"
+	}
+	for raw, err := range events {
+		if err != nil {
+			return nil, err
+		}
+		ev, err := decodeEvent(raw)
+		if err != nil {
+			return nil, err
+		}
+		delete(membershipOf, memberTarget(ev))
+	}
+	var visibility string
+	sees := func(userID string) bool {
+		switch visibility {
+		case "shared", "world_readable":
+			return true
+		case "invited":
+			return membershipOf[userID] == "join" || membershipOf[userID] == "invite"
+		}
+		return membershipOf[userID] == "join"
+	}
+	users := slices.Sorted(maps.Keys(readers))
+	var chosen []string
+	for raw, err := range events {
+		if err != nil {
+			return nil, err
+		}
+		ev, err := decodeEvent(raw)
+		if err != nil {
+			return nil, err
+		}
+		target, change := memberTarget(ev), membership(ev)
+		if target != "" && change == "join" {
+			membershipOf[target] = change
+		}
+		if missing(ev.EventID) && !slices.ContainsFunc(chosen, sees) {
+			if _, ok := readers[ev.Sender]; ok && sees(ev.Sender) {
+				chosen = append(chosen, ev.Sender)
+			} else if i := slices.IndexFunc(users, sees); i >= 0 {
+				chosen = append(chosen, users[i])
+			}
+		}
+		if target != "" {
+			membershipOf[target] = change
+		}
+		if ev.Type == "m.room.history_visibility" && ev.StateKey != nil {
+			content, _ := decodeContent(ev.Content)
+			visibility, _ = content["history_visibility"].(string)
+		}
+	}
+	var clients []*mautrix.Client
+	for _, userID := range chosen {
+		clients = append(clients, readers[userID])
+	}
+	return clients, nil
 }
 
 func missingEventsError(prefix string, missing map[string]bool) error {
@@ -734,7 +858,7 @@ func (e *incompleteBackfillError) Error() string {
 	return missingEventsError(fmt.Sprintf("incomplete backfill: reached create event: %t", e.reachedCreate), e.missing).Error()
 }
 
-func backfillRoomEvents(ctx context.Context, readers []*mautrix.Client, roomID string, events iter.Seq2[json.RawMessage, error]) (int, error) {
+func backfillRoomEvents(ctx context.Context, readers []roomReader, roomID string, events iter.Seq2[json.RawMessage, error]) (int, error) {
 	missing := map[string]bool{}
 	for raw, err := range events {
 		if err != nil {
@@ -760,7 +884,7 @@ func backfillRoomEvents(ctx context.Context, readers []*mautrix.Client, roomID s
 	}
 	reachedCreate := false
 	done := func() bool { return reachedCreate && len(missing) == 0 }
-	count, err := readRoom(ctx, readers, roomID, func(ev *event.Event) bool {
+	count, err := readRoom(ctx, readers, roomID, events, func(eventID string) bool { return missing[eventID] }, func(ev *event.Event) bool {
 		delete(missing, string(ev.ID))
 		reachedCreate = reachedCreate || ev.Type == event.StateCreate
 		return done()
