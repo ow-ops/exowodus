@@ -567,7 +567,8 @@ func (r *replay) createAliases(ctx context.Context, sender string, content map[s
 		if dest := mx.ServerName(r.im.Appservice.Bot); dest != r.im.Archive.Manifest.ServerName {
 			alias = mx.WithServer(alias, dest)
 		}
-		_, err := r.as(sender).CreateAlias(ctx, id.RoomAlias(alias), id.RoomID(r.st.NewRoomID))
+		// A bridge's registration may not cover the aliases of its own rooms.
+		_, err := r.im.Appservice.As(sender).CreateAlias(ctx, id.RoomAlias(alias), id.RoomID(r.st.NewRoomID))
 		if err != nil && !mx.IsStatus(err, http.StatusConflict) {
 			r.rep.fail("alias", alias, err)
 		}

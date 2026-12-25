@@ -36,7 +36,7 @@ func TestRelayAcceptsHiddenDummyEvents(t *testing.T) {
 			defer api.Close()
 			readers := []roomReader{{client: mx.MustNew(api.URL, "token")}}
 			archived := []json.RawMessage{json.RawMessage(testCreateEvent), json.RawMessage(testDummyEvent), json.RawMessage(testLaterEvent)}
-			_, backfillErr := backfillRoomEvents(t.Context(), readers, "!room:example.org", roomEventSequence(archived))
+			_, backfillErr := backfillRoomEvents(t.Context(), readers, "!room:example.org", roomEventSequence(archived), nil)
 			verifyErr := verifyOriginalRoomEvents(t.Context(), readers, "!room:example.org", "10", roomEventSequence(archived))
 			for _, err := range []error{backfillErr, verifyErr} {
 				if tc.missing == "" && err != nil || tc.missing != "" && (err == nil || !strings.Contains(err.Error(), tc.missing)) {

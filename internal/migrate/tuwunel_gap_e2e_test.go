@@ -64,6 +64,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 		prejoined     bool
 		relayLeft     bool
 		gap           bool
+		partial       bool
 	}{
 		{name: "fresh v11", version: "11"},
 		{name: "fresh v12", version: "12"},
@@ -74,6 +75,9 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 		// An earlier attempt backfilled down to the create event but skipped a branch.
 		{name: "gap below earliest v11", version: "11", prejoined: true, gap: true},
 		{name: "gap below earliest v12", version: "12", prejoined: true, gap: true},
+		// The source joined late and has a hole in its history.
+		{name: "partial history v11", version: "11", partial: true},
+		{name: "partial history v12", version: "12", partial: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			version := tc.version
@@ -84,7 +88,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			var auth []id.EventID
 			var previous id.EventID
 			var merge []id.EventID
-			var skipped string
+			var skipped, hole string
 			depth := int64(0)
 			add := func(typ string, stateKey *string, content any) string {
 				t.Helper()
@@ -175,7 +179,10 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 					}
 					merge = []id.EventID{id.EventID(left), id.EventID(right)}
 				}
-				add("m.room.message", nil, map[string]any{"msgtype": "m.text", "body": fmt.Sprintf("history %d", i)})
+				message := add("m.room.message", nil, map[string]any{"msgtype": "m.text", "body": fmt.Sprintf("history %d", i)})
+				if i == 100 {
+					hole = message
+				}
 			}
 			add("m.room.message", nil, map[string]any{"msgtype": "m.text", "body": "before gap"})
 			dummy := add("org.matrix.dummy_event", nil, map[string]any{})
@@ -235,7 +242,20 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			if err := a.WriteRoom(room); err != nil {
 				t.Fatal(err)
 			}
-			if err := a.WriteRoomEventsFrom(roomID, dump.checkpointTimeline(ctx, roomID, omitted)); err != nil {
+			timeline := func(yield func(json.RawMessage, error) bool) {
+				for raw, err := range dump.checkpointTimeline(ctx, roomID, omitted) {
+					if ev, _ := decodeEvent(raw); tc.partial && (ev.EventID == create || ev.EventID == hole) {
+						continue
+					}
+					if !yield(raw, err) {
+						return
+					}
+				}
+			}
+			if tc.partial {
+				data.Events = slices.DeleteFunc(data.Events, func(e relay.EventJSON) bool { return e.EventID == hole })
+			}
+			if err := a.WriteRoomEventsFrom(roomID, timeline); err != nil {
 				t.Fatal(err)
 			}
 			if err := a.WriteRoomPDUs(roomID, data.RoomData); err != nil {
@@ -269,7 +289,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 					}
 				}
 				if tc.gap {
-					_, err := backfillRoomEvents(ctx, []roomReader{{client: as.As(alice)}}, roomID, a.RoomEventsIter(roomID))
+					_, err := backfillRoomEvents(ctx, []roomReader{{client: as.As(alice)}}, roomID, a.RoomEventsIter(roomID), nil)
 					var incomplete *incompleteBackfillError
 					if !errors.As(err, &incomplete) || !incomplete.reachedCreate || len(incomplete.missing) != 1 || !incomplete.missing[skipped] {
 						t.Fatalf("earlier attempt did not leave the expected gap: %v", err)

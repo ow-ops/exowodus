@@ -126,7 +126,7 @@ type room struct {
 	archiveOrder []string
 	archiveIndex map[string]int
 	// offered events are served by the next backfills regardless of the anchor.
-	offered map[string]bool
+	offered []string
 	// authored lists the events the relay signed, in order.
 	authored []string
 }
@@ -585,6 +585,16 @@ func (r *room) authChain(ids []string) []string {
 	return chain
 }
 
+// sortNewestFirst relies on parents having a lower depth than their children.
+func (r *room) sortNewestFirst(eventIDs []string) {
+	slices.SortFunc(eventIDs, func(a, b string) int {
+		if d := cmp.Compare(r.events[b].meta.Depth, r.events[a].meta.Depth); d != 0 {
+			return d
+		}
+		return strings.Compare(a, b)
+	})
+}
+
 // archived lists the events reachable from the archive heads, newest first.
 // Backfill resumes from a position in this order: walking back from the last
 // event served would skip branches that a page ended in the middle of.
@@ -611,13 +621,7 @@ func (r *room) archived() ([]string, map[string]int) {
 			queue = append(queue, string(p))
 		}
 	}
-	// Parents always have a lower depth than their children.
-	slices.SortFunc(r.archiveOrder, func(a, b string) int {
-		if d := cmp.Compare(r.events[b].meta.Depth, r.events[a].meta.Depth); d != 0 {
-			return d
-		}
-		return strings.Compare(a, b)
-	})
+	r.sortNewestFirst(r.archiveOrder)
 	r.archiveIndex = make(map[string]int, len(r.archiveOrder))
 	for i, eventID := range r.archiveOrder {
 		r.archiveIndex[eventID] = i
@@ -629,21 +633,16 @@ func (r *room) archived() ([]string, map[string]int) {
 // lead back to the archive heads, after which the archive order continues.
 func (r *room) backfill(from []string, limit int) []string {
 	order, index := r.archived()
+	archived := func(eventID string) bool {
+		_, ok := index[eventID]
+		return ok
+	}
 	if len(r.offered) > 0 {
-		var ids []string
-		for _, eventID := range order {
-			if len(ids) == limit {
-				break
-			}
-			if r.offered[eventID] {
-				ids = append(ids, eventID)
-				delete(r.offered, eventID)
-			}
-		}
-		if len(ids) > 0 {
-			return ids
-		}
-		r.offered = nil
+		ids := r.before(from, limit, archived)
+		n := min(len(r.offered), limit-len(ids))
+		ids = append(ids, r.offered[:n]...)
+		r.offered = r.offered[n:]
+		return ids
 	}
 	start := -1
 	for _, eventID := range from {
@@ -654,10 +653,7 @@ func (r *room) backfill(from []string, limit int) []string {
 	if start >= 0 {
 		return order[start:min(len(order), start+limit)]
 	}
-	ids := r.before(from, limit, func(eventID string) bool {
-		_, archived := index[eventID]
-		return archived
-	})
+	ids := r.before(from, limit, archived)
 	return append(ids, order[:min(len(order), limit-len(ids))]...)
 }
 

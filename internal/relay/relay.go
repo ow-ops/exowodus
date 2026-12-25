@@ -157,6 +157,8 @@ func (rl *Relay) AddRoomFile(roomID, version, path string) error {
 
 // OfferEvents makes the next backfills of the room return these archived
 // events, which Continuwuity places before its earliest event in the timeline.
+// They need not be connected to the archive heads: the source's history can
+// have holes.
 func (rl *Relay) OfferEvents(roomID string, eventIDs []string) {
 	r := rl.room(roomID)
 	if r == nil {
@@ -164,12 +166,22 @@ func (rl *Relay) OfferEvents(roomID string, eventIDs []string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.offered = map[string]bool{}
-	for _, eventID := range eventIDs {
-		if _, ok := r.events[eventID]; ok {
-			r.offered[eventID] = true
-		}
+	r.offered = slices.DeleteFunc(slices.Clone(eventIDs), func(eventID string) bool {
+		_, ok := r.events[eventID]
+		return !ok
+	})
+	r.sortNewestFirst(r.offered)
+}
+
+// Offering reports whether offered events are still to be served.
+func (rl *Relay) Offering(roomID string) bool {
+	r := rl.room(roomID)
+	if r == nil {
+		return false
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.offered) > 0
 }
 
 // RemoveRoom releases the room after an import attempt.

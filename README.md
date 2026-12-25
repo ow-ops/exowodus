@@ -470,7 +470,8 @@ archive and relay configuration. Retries check the relay's membership and rejoin
 it if room admission rules allow. Rooms created by earlier attempts are reused.
 
 In federated rooms Continuwuity may ask another server for history first; an
-empty answer is retried up to 20 times before backfill fails. Members missing
+empty answer is retried up to 20 times, or 500 while the relay still has events
+to hand over, before backfill fails. Members missing
 from the destination's room state are invited by the room's most powerful
 migrated member, then joined. History is checked as each migrated member, since
 history visibility can hide events from one of them. An archived event that was
@@ -478,10 +479,10 @@ redacted later on another server matches its redacted form. An event the source
 stored with emptied content matches its original content when that content
 reproduces the archived content hash.
 
-Continuwuity only backfills events older than the earliest one it has. If an
-earlier attempt reached a room's create event but missed events, import offers
-them to Continuwuity directly; they then appear before the create event in the
-room's timeline.
+Continuwuity only backfills events older than the earliest one it has. If it
+continued from another server or the source's history has holes, import offers
+it the missing events directly; they then appear out of order in the room's
+timeline.
 
 Rooms with a version before 3, or whose event IDs cannot be recomputed from the
 exported events, fall back to replay. So do rooms with federation disabled,

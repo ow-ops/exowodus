@@ -67,7 +67,7 @@ func TestRelayTimelineReadErrorsStopBeforeRequests(t *testing.T) {
 	if err := verifyOriginalRoomEvents(t.Context(), []roomReader{{client: c}}, "!room:example.org", "11", events); !errors.Is(err, failure) {
 		t.Fatal(err)
 	}
-	if _, err := backfillRoomEvents(t.Context(), []roomReader{{client: c}}, "!room:example.org", events); !errors.Is(err, failure) {
+	if _, err := backfillRoomEvents(t.Context(), []roomReader{{client: c}}, "!room:example.org", events, nil); !errors.Is(err, failure) {
 		t.Fatal(err)
 	}
 	if requests != 0 {
@@ -223,6 +223,52 @@ func TestRelayBackfillRetriesEmptyPages(t *testing.T) {
 				t.Fatalf("requests = %d, want %d", requests, want)
 			}
 		})
+	}
+}
+
+func TestRelayBackfillKeepsAskingWhileRelayHasEvents(t *testing.T) {
+	const roomID = "!room:example.org"
+	raw := json.RawMessage(`{"event_id":"$message","room_id":"!room:example.org","type":"m.room.message","sender":"@alice:example.org","content":{"body":"x"},"prev_events":[],"depth":1}`)
+	rl := relay.New("relay.test", "example.org", federation.GenerateSigningKey(), nil)
+	if err := rl.AddRoom(roomID, "11", relay.RoomData{Events: []relay.EventJSON{{EventID: "$message", PDU: raw}}, Extremities: []string{"$message"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Continuwuity answers from other servers for longer than the usual limit.
+	const others = 5 * maxEmptyBackfillPages
+	requests := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		chunk := []json.RawMessage{}
+		if requests++; requests > others && rl.Offering(roomID) {
+			chunk = append(chunk, raw)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"chunk": chunk})
+	}))
+	defer api.Close()
+	if _, err := backfillRoomEvents(t.Context(), []roomReader{{client: mx.MustNew(api.URL, "token")}}, roomID, roomEventSequence([]json.RawMessage{raw}), rl); err != nil {
+		t.Fatalf("gave up after %d requests: %v", requests, err)
+	}
+}
+
+func TestRelayBackfillAcceptsHistoryWithoutCreateEvent(t *testing.T) {
+	const alice, bob = "@alice:example.org", "@bob:example.org"
+	events := []json.RawMessage{
+		memberEvent("$alice", alice, "join"),
+		memberEvent("$bob", bob, "join"),
+		json.RawMessage(`{"event_id":"$message","type":"m.room.message","sender":"@alice:example.org","content":{"body":"x"}}`),
+	}
+	for _, lost := range []bool{false, true} {
+		api, reads := readerServer(t, events, []string{alice, bob}, func(_, eventID string) bool {
+			return lost && eventID == "$message"
+		})
+		readers := []roomReader{{alice, mx.As(mx.MustNew(api.URL, "token"), alice)}, {bob, mx.As(mx.MustNew(api.URL, "token"), bob)}}
+		_, err := backfillRoomEvents(t.Context(), readers, "!room:other.org", roomEventSequence(events), nil)
+		if (err != nil) != lost {
+			t.Errorf("message lost: %t, err = %v", lost, err)
+		}
+		if !lost && len(*reads) != 1 {
+			t.Errorf("read a complete room %d times", len(*reads))
+		}
 	}
 }
 

@@ -160,6 +160,34 @@ func TestFileRoomServesSameEvents(t *testing.T) {
 	}
 }
 
+func TestOfferedEventsCrossHistoryGaps(t *testing.T) {
+	const roomID = "!room:example.org"
+	data := RoomData{Extremities: []string{"$new"}}
+	// The source never received $lost, which links $new to $old.
+	for _, e := range []struct {
+		id, prev string
+		depth    int
+	}{{"$older", "$unknown", 1}, {"$old", "$older", 2}, {"$new", "$lost", 4}} {
+		raw, _ := json.Marshal(map[string]any{"event_id": e.id, "room_id": roomID, "type": "m.room.message", "sender": "@alice:example.org", "content": map[string]any{}, "prev_events": []string{e.prev}, "depth": e.depth})
+		data.Events = append(data.Events, EventJSON{EventID: e.id, PDU: raw})
+	}
+	rl := New("relay.test", "example.org", federation.GenerateSigningKey(), nil)
+	if err := rl.AddRoom(roomID, "11", data); err != nil {
+		t.Fatal(err)
+	}
+	rm := rl.room(roomID)
+	if got := rm.backfill([]string{"$new"}, 10); !slices.Equal(got, []string{"$new"}) {
+		t.Fatalf("served %v", got)
+	}
+	rl.OfferEvents(roomID, []string{"$older", "$old"})
+	if got := rm.backfill([]string{"$new"}, 10); !slices.Equal(got, []string{"$old", "$older"}) {
+		t.Fatalf("offered across the gap: %v", got)
+	}
+	if rl.Offering(roomID) {
+		t.Fatal("served events are still offered")
+	}
+}
+
 func TestBackfillServesOfferedEventsOnce(t *testing.T) {
 	const roomID = "!room:example.org"
 	data := RoomData{Extremities: []string{"$b"}}

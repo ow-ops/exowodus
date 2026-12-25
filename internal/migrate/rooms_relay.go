@@ -32,6 +32,10 @@ const maxBackfillPages = 100000
 // set; in federated rooms it may pick a server without the history.
 const maxEmptyBackfillPages = 20
 
+// maxOfferedPages is that limit while the relay still has events to hand over:
+// a room can have dozens of other servers, and any of them may be asked.
+const maxOfferedPages = 500
+
 // RelayRooms has Continuwuity backfill the original rooms from the relay. It
 // returns the rooms that cannot be relayed.
 func (im *Importer) RelayRooms(ctx context.Context, rooms []*archive.ArchivedRoom, rl *relay.Relay) ([]*RoomReport, []*archive.ArchivedRoom) {
@@ -192,20 +196,21 @@ func (im *Importer) relayRoom(ctx context.Context, room *archive.ArchivedRoom, r
 	}
 
 	readers := r.relayReaders(owner, members)
-	backfilled, err := backfillRoomEvents(ctx, readers, room.RoomID, im.Archive.RoomEventsIter(room.RoomID))
-	// Each pass only reaches the relay when Continuwuity picks it; repeat
-	// while passes still restore events.
+	backfilled, err := backfillRoomEvents(ctx, readers, room.RoomID, im.Archive.RoomEventsIter(room.RoomID), rl)
+	// Repeat while passes still restore events.
 	for remaining := math.MaxInt; ; {
 		var incomplete *incompleteBackfillError
-		if !errors.As(err, &incomplete) || !incomplete.reachedCreate || len(incomplete.missing) >= remaining {
+		if !errors.As(err, &incomplete) || len(incomplete.missing) >= remaining {
 			break
 		}
 		remaining = len(incomplete.missing)
-		slog.Warn("offering skipped events before the room's create event", "room", room.RoomID, "events", remaining)
-		rl.OfferEvents(room.RoomID, slices.Collect(maps.Keys(incomplete.missing)))
-		backfilled, err = backfillRoomEvents(ctx, readers, room.RoomID, im.Archive.RoomEventsIter(room.RoomID))
+		slog.Warn("some events are still missing; reading the room again", "room", room.RoomID, "events", remaining)
+		backfilled, err = backfillRoomEvents(ctx, readers, room.RoomID, im.Archive.RoomEventsIter(room.RoomID), rl)
 	}
 	if err != nil {
+		if rl.Offering(room.RoomID) {
+			return fmt.Errorf("backfill: Continuwuity asked other servers instead of the relay; check that %s is in its trusted_servers and retry: %w", rl.Name, err)
+		}
 		return fmt.Errorf("backfill: %w", err)
 	}
 	rep.Replayed = backfilled
@@ -440,7 +445,7 @@ func verifyOriginalRoomEvents(ctx context.Context, readers []roomReader, roomID,
 	done := func() bool { return mismatch != nil || len(expected) == 0 }
 	absent := func(eventID string) bool { _, ok := expected[eventID]; return ok }
 	emptied := map[string]emptiedEvent{}
-	_, err := readRoom(ctx, readers, roomID, events, absent, func(ev *event.Event) bool {
+	_, err := readRoom(ctx, readers, roomID, events, nil, absent, func(ev *event.Event) bool {
 		want, ok := expected[string(ev.ID)]
 		if !ok {
 			return done()
@@ -699,10 +704,39 @@ func (r *replay) relayMembers() (string, []string) {
 	return owner, members
 }
 
+// relayOffer has the relay hand over the missing events, once per pass, when
+// reading back stops turning them up: Continuwuity may have continued from
+// another server past the archived history, or skipped a branch.
+type relayOffer struct {
+	rl      *relay.Relay
+	missing map[string]bool
+	made    bool
+}
+
+// afterPage reports whether the relay still has events to hand over.
+func (o *relayOffer) afterPage(roomID string, progress bool) bool {
+	if o == nil {
+		return false
+	}
+	if !progress && !o.made {
+		o.made = true
+		slog.Info("offering missing events through the relay", "room", roomID, "events", len(o.missing))
+		o.rl.OfferEvents(roomID, slices.Collect(maps.Keys(o.missing)))
+	}
+	return o.rl.Offering(roomID)
+}
+
+func (o *relayOffer) remaining() int {
+	if o == nil {
+		return 0
+	}
+	return len(o.missing)
+}
+
 // paginateBack makes Continuwuity backfill until found or the room's start.
 // It returns the number of events seen.
-func paginateBack(ctx context.Context, c *mautrix.Client, roomID string, found func(*event.Event) bool, retryEmpty bool) (int, bool, error) {
-	var total, empty int
+func paginateBack(ctx context.Context, c *mautrix.Client, roomID string, found func(*event.Event) bool, retryEmpty bool, offer *relayOffer) (int, bool, error) {
+	var total, empty, barren int
 	from := ""
 	for range maxBackfillPages {
 		page, err := c.Messages(ctx, id.RoomID(roomID), from, "", mautrix.DirectionBackward, nil, 500)
@@ -710,6 +744,7 @@ func paginateBack(ctx context.Context, c *mautrix.Client, roomID string, found f
 			return total, false, err
 		}
 		total += len(page.Chunk)
+		before := offer.remaining()
 		complete := false
 		for _, ev := range page.Chunk {
 			complete = found(ev) || complete
@@ -717,14 +752,27 @@ func paginateBack(ctx context.Context, c *mautrix.Client, roomID string, found f
 		if complete {
 			return total, true, nil
 		}
+		progress := offer.remaining() < before
+		offering := offer.afterPage(roomID, progress)
 		if len(page.Chunk) == 0 {
-			if empty++; !retryEmpty || empty > maxEmptyBackfillPages {
+			limit := maxEmptyBackfillPages
+			if offering {
+				limit = maxOfferedPages
+			}
+			if empty++; !retryEmpty || empty > limit {
 				break
 			}
 			slog.Info("backfill returned no older events; asking again", "room", roomID, "attempt", empty)
 			continue
 		}
 		empty = 0
+		// Older history from other servers can go on long after the archive's.
+		if barren++; progress || offering {
+			barren = 0
+		}
+		if offer != nil && barren > maxEmptyBackfillPages {
+			break
+		}
 		if page.End == "" || page.End == from {
 			break
 		}
@@ -733,17 +781,18 @@ func paginateBack(ctx context.Context, c *mautrix.Client, roomID string, found f
 	return total, false, nil
 }
 
-// backfillRoom requires both the create event and every exported timeline event.
+// backfillRoom requires every exported timeline event. The source may never have
+// received the start of a room created on another server.
 func backfillRoom(ctx context.Context, c *mautrix.Client, roomID string, events []json.RawMessage) (int, error) {
-	return backfillRoomEvents(ctx, []roomReader{{client: c}}, roomID, roomEventSequence(events))
+	return backfillRoomEvents(ctx, []roomReader{{client: c}}, roomID, roomEventSequence(events), nil)
 }
 
 // readRoom pages back as the first reader, which triggers backfill, then as
 // other members who could see the events still missing. It returns the number
 // of events the first reader saw.
-func readRoom(ctx context.Context, readers []roomReader, roomID string, events iter.Seq2[json.RawMessage, error], missing func(string) bool, found func(*event.Event) bool, done func() bool) (int, error) {
+func readRoom(ctx context.Context, readers []roomReader, roomID string, events iter.Seq2[json.RawMessage, error], offer *relayOffer, missing func(string) bool, found func(*event.Event) bool, done func() bool) (int, error) {
 	first := readers[0].client
-	seen, _, err := paginateBack(ctx, first, roomID, found, true)
+	seen, _, err := paginateBack(ctx, first, roomID, found, true, offer)
 	if err != nil || done() || len(readers) == 1 {
 		return seen, err
 	}
@@ -766,7 +815,7 @@ func readRoom(ctx context.Context, readers []roomReader, roomID string, events i
 		return seen, err
 	}
 	for _, c := range others {
-		if _, _, err := paginateBack(ctx, c, roomID, found, false); err != nil && !errors.Is(err, mautrix.MForbidden) {
+		if _, _, err := paginateBack(ctx, c, roomID, found, false, nil); err != nil && !errors.Is(err, mautrix.MForbidden) {
 			return seen, err
 		}
 		if done() {
@@ -858,7 +907,7 @@ func (e *incompleteBackfillError) Error() string {
 	return missingEventsError(fmt.Sprintf("incomplete backfill: reached create event: %t", e.reachedCreate), e.missing).Error()
 }
 
-func backfillRoomEvents(ctx context.Context, readers []roomReader, roomID string, events iter.Seq2[json.RawMessage, error]) (int, error) {
+func backfillRoomEvents(ctx context.Context, readers []roomReader, roomID string, events iter.Seq2[json.RawMessage, error], rl *relay.Relay) (int, error) {
 	missing := map[string]bool{}
 	for raw, err := range events {
 		if err != nil {
@@ -883,8 +932,12 @@ func backfillRoomEvents(ctx context.Context, readers []roomReader, roomID string
 		return 0, errors.New("room has no exported events")
 	}
 	reachedCreate := false
-	done := func() bool { return reachedCreate && len(missing) == 0 }
-	count, err := readRoom(ctx, readers, roomID, events, func(eventID string) bool { return missing[eventID] }, func(ev *event.Event) bool {
+	done := func() bool { return len(missing) == 0 }
+	var offer *relayOffer
+	if rl != nil {
+		offer = &relayOffer{rl: rl, missing: missing}
+	}
+	count, err := readRoom(ctx, readers, roomID, events, offer, func(eventID string) bool { return missing[eventID] }, func(ev *event.Event) bool {
 		delete(missing, string(ev.ID))
 		reachedCreate = reachedCreate || ev.Type == event.StateCreate
 		return done()
@@ -892,7 +945,7 @@ func backfillRoomEvents(ctx context.Context, readers []roomReader, roomID string
 	if err != nil {
 		return count, err
 	}
-	if !reachedCreate || len(missing) > 0 {
+	if len(missing) > 0 {
 		return count, &incompleteBackfillError{reachedCreate: reachedCreate, missing: missing}
 	}
 	return count, nil

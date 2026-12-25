@@ -100,7 +100,7 @@ func TestRelayReadsOnlyMembersWhoCanSeeMissingEvents(t *testing.T) {
 			}
 			for name, read := range map[string]func() error{
 				"backfill": func() error {
-					_, err := backfillRoomEvents(t.Context(), readers, "!room:example.org", roomEventSequence(events))
+					_, err := backfillRoomEvents(t.Context(), readers, "!room:example.org", roomEventSequence(events), nil)
 					return err
 				},
 				"verify": func() error {
