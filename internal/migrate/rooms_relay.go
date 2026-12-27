@@ -36,6 +36,11 @@ const maxEmptyBackfillPages = 20
 // a room can have dozens of other servers, and any of them may be asked.
 const maxOfferedPages = 500
 
+// oldestToken precedes every event, so reading back from it always backfills.
+// Continuwuity does not backfill from a later token while it holds older events,
+// even ones it hides from the reader, such as dummy events.
+const oldestToken = "-9223372036854775808"
+
 // RelayRooms has Continuwuity backfill the original rooms from the relay. It
 // returns the rooms that cannot be relayed.
 func (im *Importer) RelayRooms(ctx context.Context, rooms []*archive.ArchivedRoom, rl *relay.Relay) ([]*RoomReport, []*archive.ArchivedRoom) {
@@ -441,6 +446,11 @@ func verifyOriginalRoomEvents(ctx context.Context, readers []roomReader, roomID,
 	if len(expected) == 0 {
 		return errors.New("room has no exported events")
 	}
+	// Reading on for events that never show up would pull in the room's whole
+	// history from other servers.
+	if err := forgetIgnored(ctx, readers[:1], roomID, events, expected); err != nil {
+		return err
+	}
 	var mismatch error
 	done := func() bool { return mismatch != nil || len(expected) == 0 }
 	absent := func(eventID string) bool { _, ok := expected[eventID]; return ok }
@@ -479,6 +489,9 @@ func verifyOriginalRoomEvents(ctx context.Context, readers []roomReader, roomID,
 		return mismatch
 	}
 	if err := checkEmptiedEvents(events, emptied); err != nil {
+		return err
+	}
+	if err := forgetIgnored(ctx, readers, roomID, events, expected); err != nil {
 		return err
 	}
 	if len(expected) != 0 {
@@ -763,6 +776,9 @@ func paginateBack(ctx context.Context, c *mautrix.Client, roomID string, found f
 				break
 			}
 			slog.Info("backfill returned no older events; asking again", "room", roomID, "attempt", empty)
+			if _, err := c.Messages(ctx, id.RoomID(roomID), oldestToken, "", mautrix.DirectionBackward, nil, 1); err != nil {
+				return total, false, err
+			}
 			continue
 		}
 		empty = 0
@@ -890,6 +906,58 @@ func readersFor(events iter.Seq2[json.RawMessage, error], missing func(string) b
 	return clients, nil
 }
 
+// forgetIgnored removes from missing the events the destination has but hides
+// from a reader who ignores their sender.
+func forgetIgnored[V any](ctx context.Context, readers []roomReader, roomID string, events iter.Seq2[json.RawMessage, error], missing map[string]V) error {
+	for _, r := range readers {
+		if len(missing) == 0 {
+			break
+		}
+		if err := forgetIgnoredBy(ctx, r.client, roomID, events, missing); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func forgetIgnoredBy[V any](ctx context.Context, c *mautrix.Client, roomID string, events iter.Seq2[json.RawMessage, error], missing map[string]V) error {
+	var list struct {
+		Users map[string]json.RawMessage `json:"ignored_users"`
+	}
+	if err := c.GetAccountData(ctx, "m.ignored_user_list", &list); err != nil && !errors.Is(err, mautrix.MNotFound) {
+		return fmt.Errorf("read ignored users: %w", err)
+	}
+	if len(list.Users) == 0 {
+		return nil
+	}
+	for raw, err := range events {
+		if err != nil {
+			return err
+		}
+		ev, err := decodeEvent(raw)
+		if err != nil {
+			return err
+		}
+		if _, ok := missing[ev.EventID]; !ok {
+			continue
+		}
+		if _, ok := list.Users[ev.Sender]; !ok {
+			continue
+		}
+		_, err = c.Context(ctx, id.RoomID(roomID), id.EventID(ev.EventID), nil, 1)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Continuwuity answers "Event not found." for events it does not have.
+		// With its msc4406 experiment the code is UK.TIMEDOUT.MSC4406.SENDER_IGNORED.
+		var response mautrix.HTTPError
+		if errors.As(err, &response) && response.RespError != nil && (strings.HasSuffix(response.RespError.ErrCode, "SENDER_IGNORED") || strings.HasPrefix(response.RespError.Err, "You have ignored")) {
+			delete(missing, ev.EventID)
+		}
+	}
+	return nil
+}
+
 func missingEventsError(prefix string, missing map[string]bool) error {
 	ids := slices.Sorted(maps.Keys(missing))
 	if len(ids) > 5 {
@@ -943,6 +1011,9 @@ func backfillRoomEvents(ctx context.Context, readers []roomReader, roomID string
 		return done()
 	}, done)
 	if err != nil {
+		return count, err
+	}
+	if err := forgetIgnored(ctx, readers, roomID, events, missing); err != nil {
 		return count, err
 	}
 	if len(missing) > 0 {

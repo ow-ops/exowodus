@@ -65,6 +65,8 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 		relayLeft     bool
 		gap           bool
 		partial       bool
+		hidden        bool
+		ignored       bool
 	}{
 		{name: "fresh v11", version: "11"},
 		{name: "fresh v12", version: "12"},
@@ -78,6 +80,12 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 		// The source joined late and has a hole in its history.
 		{name: "partial history v11", version: "11", partial: true},
 		{name: "partial history v12", version: "12", partial: true},
+		// An earlier attempt stopped at events Continuwuity never shows to clients.
+		{name: "hidden events v11", version: "11", prejoined: true, hidden: true},
+		{name: "hidden events v12", version: "12", prejoined: true, hidden: true},
+		// Continuwuity hides messages from users the reader ignores.
+		{name: "ignored sender v11", version: "11", ignored: true},
+		{name: "ignored sender v12", version: "12", ignored: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			version := tc.version
@@ -90,11 +98,12 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			var merge []id.EventID
 			var skipped, hole string
 			depth := int64(0)
+			sender := id.UserID("@alice:example.org")
 			add := func(typ string, stateKey *string, content any) string {
 				t.Helper()
 				depth++
 				raw, _ := json.Marshal(content)
-				p := &pdu.PDU{RoomID: id.RoomID(roomID), Sender: "@alice:example.org", Type: typ, StateKey: stateKey, Content: raw, AuthEvents: slices.Clone(auth), PrevEvents: []id.EventID{}, Depth: depth, OriginServerTS: time.Now().UnixMilli()}
+				p := &pdu.PDU{RoomID: id.RoomID(roomID), Sender: sender, Type: typ, StateKey: stateKey, Content: raw, AuthEvents: slices.Clone(auth), PrevEvents: []id.EventID{}, Depth: depth, OriginServerTS: time.Now().UnixMilli()}
 				if merge != nil {
 					p.PrevEvents, merge = merge, nil
 				} else if previous != "" {
@@ -182,6 +191,20 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 				message := add("m.room.message", nil, map[string]any{"msgtype": "m.text", "body": fmt.Sprintf("history %d", i)})
 				if i == 100 {
 					hole = message
+				}
+				if tc.ignored && i == 50 {
+					bob, aliceAuth := "@bob:example.org", auth
+					invite := add("m.room.member", &bob, map[string]any{"membership": "invite"})
+					sender, auth = id.UserID(bob), append(slices.Clone(aliceAuth[:len(aliceAuth)-2]), aliceAuth[len(aliceAuth)-1], id.EventID(invite))
+					join := add("m.room.member", &bob, map[string]any{"membership": "join"})
+					auth[len(auth)-1] = id.EventID(join)
+					add("m.room.message", nil, map[string]any{"msgtype": "m.text", "body": "ignored"})
+					sender, auth = id.UserID(alice), aliceAuth
+				}
+				if tc.hidden && i == 100 {
+					for range 100 {
+						add("org.matrix.dummy_event", nil, map[string]any{})
+					}
 				}
 			}
 			add("m.room.message", nil, map[string]any{"msgtype": "m.text", "body": "before gap"})
@@ -295,6 +318,30 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 						t.Fatalf("earlier attempt did not leave the expected gap: %v", err)
 					}
 				}
+				if tc.hidden {
+					from, reachedCreate := "", false
+					for {
+						page, err := as.As(alice).Messages(ctx, id.RoomID(roomID), from, "", mautrix.DirectionBackward, nil, 100)
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, ev := range page.Chunk {
+							reachedCreate = reachedCreate || ev.Type == event.StateCreate
+						}
+						if len(page.Chunk) == 0 {
+							break
+						}
+						from = page.End
+					}
+					if reachedCreate {
+						t.Fatal("earlier attempt did not stop at the hidden events")
+					}
+				}
+			}
+			if tc.ignored {
+				if err := as.As(alice).SetAccountData(ctx, "m.ignored_user_list", map[string]any{"ignored_users": map[string]any{"@bob:example.org": map[string]any{}}}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			im := &Importer{RequireLossless: true, Archive: a, Dest: c, Admin: admin, Appservice: as, Migrated: map[string]bool{alice: true}}
 			reports, rest := im.RelayRooms(ctx, []*archive.ArchivedRoom{room}, rl)
@@ -303,6 +350,18 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			}
 			if len(reports[0].Failures) != 0 {
 				t.Fatal(reports[0].Failures)
+			}
+			// A rerun verifies the completed room again.
+			if reports, _ := im.RelayRooms(ctx, []*archive.ArchivedRoom{room}, rl); len(reports) != 1 || len(reports[0].Failures) != 0 {
+				t.Fatalf("rerun: %v", reports)
+			}
+			if tc.ignored {
+				const absent = "$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+				lost, _ := json.Marshal(map[string]any{"event_id": absent, "type": "m.room.message", "sender": "@bob:example.org", "content": map[string]any{}})
+				missing := map[string]bool{absent: true}
+				if err := forgetIgnored(ctx, []roomReader{{client: as.As(alice)}}, roomID, roomEventSequence([]json.RawMessage{lost}), missing); err != nil || !missing[absent] {
+					t.Fatalf("absent event of an ignored sender accepted: %v", err)
+				}
 			}
 			if _, err := as.As(alice).GetEvent(ctx, id.RoomID(roomID), id.EventID(dummy)); err == nil {
 				t.Fatal("omitted dummy was imported")

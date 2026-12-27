@@ -13,6 +13,7 @@ import (
 	"exowodus/internal/mx"
 	"exowodus/internal/relay"
 
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/federation"
 )
 
@@ -184,6 +185,8 @@ func TestOrdinaryMemberRestoresRoomThroughTrustedRelay(t *testing.T) {
 				case strings.HasSuffix(req.URL.Path, "/messages"):
 					reads++
 					_ = json.NewEncoder(w).Encode(map[string]any{"chunk": r.room.State, "end": ""})
+				case strings.HasSuffix(req.URL.Path, "/account_data/m.ignored_user_list"):
+					mautrix.MNotFound.Write(w)
 				case strings.HasSuffix(req.URL.Path, "/joined_members"):
 					if req.URL.Query().Get("user_id") != member {
 						t.Error("membership lookup used a non-member instead of the joining user")

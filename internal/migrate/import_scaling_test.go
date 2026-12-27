@@ -36,6 +36,10 @@ func readerServer(t *testing.T, events []json.RawMessage, joined []string, hidde
 	reads := &[]string{}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/account_data/m.ignored_user_list") {
+			mautrix.MNotFound.Write(w)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/joined_members") {
 			members := map[string]any{}
 			for _, userID := range joined {

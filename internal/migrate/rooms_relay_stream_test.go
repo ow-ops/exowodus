@@ -17,6 +17,7 @@ import (
 	"exowodus/internal/mx"
 	"exowodus/internal/relay"
 
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/federation"
 	"maunium.net/go/mautrix/federation/pdu"
 	"maunium.net/go/mautrix/id"
@@ -92,6 +93,10 @@ func TestRelayBackfillRequiresCreateAndAllExportedEvents(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := 0
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/account_data/m.ignored_user_list") {
+					mautrix.MNotFound.Write(w)
+					return
+				}
 				page := requests
 				requests++
 				if page >= len(tc.pages) {
@@ -198,11 +203,20 @@ func TestRelayBackfillRetriesEmptyPages(t *testing.T) {
 		{name: "history never arrives", empty: maxEmptyBackfillPages + 1, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requests := 0
+			requests, forced := 0, 0
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests++
+				if strings.HasSuffix(r.URL.Path, "/account_data/m.ignored_user_list") {
+					mautrix.MNotFound.Write(w)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				from := r.URL.Query().Get("from")
+				if from == oldestToken {
+					forced++
+					_ = json.NewEncoder(w).Encode(map[string]any{"chunk": []json.RawMessage{}})
+					return
+				}
+				requests++
 				switch {
 				case requests == 1:
 					_ = json.NewEncoder(w).Encode(map[string]any{"chunk": []json.RawMessage{message}, "end": "oldest"})
@@ -221,6 +235,9 @@ func TestRelayBackfillRetriesEmptyPages(t *testing.T) {
 			}
 			if want := map[bool]int{false: tc.empty + 2, true: maxEmptyBackfillPages + 2}[tc.wantErr]; requests != want {
 				t.Fatalf("requests = %d, want %d", requests, want)
+			}
+			if want := min(tc.empty, maxEmptyBackfillPages); forced != want {
+				t.Fatalf("forced backfills = %d, want %d", forced, want)
 			}
 		})
 	}
@@ -338,6 +355,40 @@ func TestRelayVerificationAcceptsOriginalOfEmptiedEvent(t *testing.T) {
 			err := verifyOriginalRoom(t.Context(), mx.MustNew(api.URL, "token"), "!room:example.org", "11", []json.RawMessage{raw})
 			if (err == nil) != tc.ok {
 				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestIgnoredMessagesAreNotMissing(t *testing.T) {
+	message := json.RawMessage(`{"event_id":"$message","type":"m.room.message","sender":"@bob:example.org","content":{}}`)
+	for _, tc := range []struct {
+		name, reply string
+		status      int
+		present     bool
+	}{
+		{"ignored", `{"errcode":"M_NOT_FOUND","error":"You have ignored the sender of this event."}`, http.StatusNotFound, true},
+		{"ignored with msc4406", `{"errcode":"UK.TIMEDOUT.MSC4406.SENDER_IGNORED","sender":"@bob:example.org","error":"SenderIgnored(SenderIgnoredErrorData { sender: Some(\"@bob:example.org\") }): You have ignored this sender."}`, http.StatusBadRequest, true},
+		{"absent", `{"errcode":"M_NOT_FOUND","error":"Event not found."}`, http.StatusNotFound, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/account_data/m.ignored_user_list") {
+					_, _ = w.Write([]byte(`{"ignored_users":{"@bob:example.org":{}}}`))
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.reply))
+			}))
+			defer api.Close()
+			missing := map[string]bool{"$message": true}
+			readers := []roomReader{{client: mx.As(mx.MustNew(api.URL, "token"), "@alice:example.org")}}
+			if err := forgetIgnored(t.Context(), readers, "!room:example.org", roomEventSequence([]json.RawMessage{message}), missing); err != nil {
+				t.Fatal(err)
+			}
+			if missing["$message"] == tc.present {
+				t.Fatalf("missing = %v", missing)
 			}
 		})
 	}
