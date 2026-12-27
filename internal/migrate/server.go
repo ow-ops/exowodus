@@ -281,7 +281,7 @@ func (im *Importer) ImportServer(ctx context.Context) ([]string, []Failure) {
 		}
 		limit, err := tokenLimit(t, time.Now())
 		if err != nil {
-			failures = append(failures, Failure{Step: "registration_token", Target: t.Token, Error: err.Error()})
+			notes = append(notes, fmt.Sprintf("registration token %s not restored: %v", t.Token, err))
 			continue
 		}
 		out, err := im.Admin.Run(ctx, "!admin token issue "+limit)
@@ -307,7 +307,11 @@ func (im *Importer) ImportServer(ctx context.Context) ([]string, []Failure) {
 		if state.Reports[r.Key()] {
 			continue
 		}
-		if err := im.fileReport(ctx, r); err != nil {
+		if err := im.fileReport(ctx, r); mx.IsStatus(err, http.StatusNotFound) {
+			// The reporter has left the room, or the event is gone.
+			notes = append(notes, fmt.Sprintf("report %s not restored: %v", r.Key(), err))
+			continue
+		} else if err != nil {
 			failures = append(failures, Failure{Step: "report", Target: r.Key(), Error: err.Error()})
 			continue
 		}

@@ -67,6 +67,8 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 		partial       bool
 		hidden        bool
 		ignored       bool
+		rotated       bool
+		replaced      bool
 	}{
 		{name: "fresh v11", version: "11"},
 		{name: "fresh v12", version: "12"},
@@ -86,6 +88,12 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 		// Continuwuity hides messages from users the reader ignores.
 		{name: "ignored sender v11", version: "11", ignored: true},
 		{name: "ignored sender v12", version: "12", ignored: true},
+		// A server that is gone signed an event before replacing its key.
+		{name: "rotated key v11", version: "11", rotated: true},
+		{name: "rotated key v12", version: "12", rotated: true},
+		// It reused the key ID and no copy of the old key is left.
+		{name: "replaced key v11", version: "11", rotated: true, replaced: true},
+		{name: "replaced key v12", version: "12", rotated: true, replaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			version := tc.version
@@ -99,6 +107,13 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			var skipped, hole string
 			depth := int64(0)
 			sender := id.UserID("@alice:example.org")
+			oldKey, newKey := federation.GenerateSigningKey(), federation.GenerateSigningKey()
+			oldKey.ID, newKey.ID = "ed25519:old", "ed25519:new"
+			if tc.replaced {
+				newKey.ID = oldKey.ID
+			}
+			// Continuwuity remembers keys by server name.
+			gone := fmt.Sprintf("gone%d.invalid", time.Now().UnixNano())
 			add := func(typ string, stateKey *string, content any) string {
 				t.Helper()
 				depth++
@@ -119,7 +134,11 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := p.Sign(id.RoomVersion(version), "example.org", key.ID, key.Priv); err != nil {
+				signer := key
+				if sender.Homeserver() != "example.org" {
+					signer = oldKey
+				}
+				if err := p.Sign(id.RoomVersion(version), sender.Homeserver(), signer.ID, signer.Priv); err != nil {
 					t.Fatal(err)
 				}
 				if typ == "m.room.create" && version == "12" {
@@ -192,13 +211,16 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 				if i == 100 {
 					hole = message
 				}
-				if tc.ignored && i == 50 {
+				if (tc.ignored || tc.rotated) && i == 50 {
 					bob, aliceAuth := "@bob:example.org", auth
+					if tc.rotated {
+						bob = "@bob:" + gone
+					}
 					invite := add("m.room.member", &bob, map[string]any{"membership": "invite"})
 					sender, auth = id.UserID(bob), append(slices.Clone(aliceAuth[:len(aliceAuth)-2]), aliceAuth[len(aliceAuth)-1], id.EventID(invite))
 					join := add("m.room.member", &bob, map[string]any{"membership": "join"})
 					auth[len(auth)-1] = id.EventID(join)
-					add("m.room.message", nil, map[string]any{"msgtype": "m.text", "body": "ignored"})
+					add("m.room.message", nil, map[string]any{"msgtype": "m.text", "body": "from bob"})
 					sender, auth = id.UserID(alice), aliceAuth
 				}
 				if tc.hidden && i == 100 {
@@ -284,7 +306,24 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			if err := a.WriteRoomPDUs(roomID, data.RoomData); err != nil {
 				t.Fatal(err)
 			}
-			rl := relay.New("host.docker.internal:38321", "example.org", key, map[string][]json.RawMessage{"example.org": {destinationKeys}})
+			// Fields and omissions the relay has to keep for the signature to match.
+			document := map[string]any{
+				"server_name": gone, "valid_until_ts": time.Now().Add(time.Hour).UnixMilli(), "tls_fingerprints": []any{},
+				"verify_keys": map[string]any{string(oldKey.ID): map[string]any{"key": oldKey.Pub}},
+			}
+			signature, err := oldKey.SignJSON(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			document["signatures"] = map[string]any{gone: map[string]any{string(oldKey.ID): signature}}
+			oldKeys, _ := json.Marshal(document)
+			goneKeys := []json.RawMessage{keyJSON(t, newKey, gone), oldKeys}
+			if tc.replaced {
+				goneKeys = goneKeys[:1]
+			}
+			rl := relay.New("host.docker.internal:38321", "example.org", key, map[string][]json.RawMessage{
+				"example.org": {destinationKeys}, gone: goneKeys,
+			})
 			if err := rl.Trust(ctx, "example.org", mx.MustNew(target, "")); err != nil {
 				t.Fatal(err)
 			}
@@ -343,13 +382,19 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			im := &Importer{RequireLossless: true, Archive: a, Dest: c, Admin: admin, Appservice: as, Migrated: map[string]bool{alice: true}}
+			im := &Importer{RequireLossless: !tc.replaced, Archive: a, Dest: c, Admin: admin, Appservice: as, Migrated: map[string]bool{alice: true}}
 			reports, rest := im.RelayRooms(ctx, []*archive.ArchivedRoom{room}, rl)
 			if len(rest) != 0 || len(reports) != 1 {
 				t.Fatalf("reports=%v rest=%v", reports, rest)
 			}
 			if len(reports[0].Failures) != 0 {
 				t.Fatal(reports[0].Failures)
+			}
+			if tc.replaced {
+				st, err := a.ReadRoomState(roomID)
+				if err != nil || len(st.Unverifiable) != 2 || len(reports[0].Warnings) != 1 {
+					t.Fatalf("state=%+v warnings=%v error=%v, want bob's join and message unverifiable", st, reports[0].Warnings, err)
+				}
 			}
 			// A rerun verifies the completed room again.
 			if reports, _ := im.RelayRooms(ctx, []*archive.ArchivedRoom{room}, rl); len(reports) != 1 || len(reports[0].Failures) != 0 {

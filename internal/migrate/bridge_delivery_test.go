@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -196,15 +197,18 @@ func TestBridgePendingInvites(t *testing.T) {
 		configured    bool
 		status        int
 		wantInvite    bool
+		member        string
 	}{
-		{"sender", "@puppet_bot:example.org", true, 200, true},
-		{"puppet", "@puppet_123:example.org", true, 200, true},
-		{"registration missing", "@puppet_bot:example.org", false, 200, false},
-		{"unrelated account", "@other:example.org", true, 200, false},
-		{"subscription only", "@shared_123:example.org", true, 200, false},
-		{"remote account", "@puppet_bot:other.org", true, 200, false},
-		{"membership missing", "@puppet_bot:example.org", true, 403, true},
-		{"room missing", "@puppet_bot:example.org", true, 404, true},
+		{"sender", "@puppet_bot:example.org", true, 200, true, ""},
+		{"puppet", "@puppet_123:example.org", true, 200, true, ""},
+		{"left since", "@puppet_123:example.org", true, 200, true, "leave"},
+		{"already joined", "@puppet_123:example.org", true, 200, false, "join"},
+		{"registration missing", "@puppet_bot:example.org", false, 200, false, ""},
+		{"unrelated account", "@other:example.org", true, 200, false, ""},
+		{"subscription only", "@shared_123:example.org", true, 200, false, ""},
+		{"remote account", "@puppet_bot:other.org", true, 200, false, ""},
+		{"membership missing", "@puppet_bot:example.org", true, 403, true, ""},
+		{"room missing", "@puppet_bot:example.org", true, 404, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var invites int
@@ -215,6 +219,11 @@ func TestBridgePendingInvites(t *testing.T) {
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/register"):
 					_, _ = w.Write([]byte(`{}`))
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/state/m.room.member/@alice:example.org"):
+					if tc.member == "" {
+						w.WriteHeader(404)
+					}
+					fmt.Fprintf(w, `{"membership":%q}`, tc.member)
 				case strings.HasSuffix(r.URL.Path, "/invite"):
 					invites++
 					var request struct {
@@ -236,13 +245,22 @@ func TestBridgePendingInvites(t *testing.T) {
 				t.Fatal(err)
 			}
 			u := &archive.User{UserID: "@alice:example.org", Invites: []archive.Invite{{RoomID: "!invite:example.org", Inviter: tc.inviter}}}
-			im := &Importer{Archive: &archive.Archive{Manifest: archive.Manifest{ServerName: "example.org"}}, sessions: map[string]destAccount{u.UserID: {id: u.UserID}}}
+			a, err := archive.Create(t.TempDir(), "example.org")
+			if err != nil {
+				t.Fatal(err)
+			}
+			im := &Importer{Archive: a, sessions: map[string]destAccount{u.UserID: {id: u.UserID}}}
 			if tc.configured {
 				im.Bridges = []*Bridge{b}
 			}
 			failures := im.RestoreInvites(t.Context(), []*archive.User{u})
-			if (invites == 1) != tc.wantInvite || (len(failures) == 0) != (tc.wantInvite && tc.status == 200) {
+			restored := tc.member == "join" || tc.wantInvite && tc.status == 200
+			if (invites == 1) != tc.wantInvite || (len(failures) == 0) != restored {
 				t.Fatalf("invites=%d failures=%+v", invites, failures)
+			}
+			before := invites
+			if im.RestoreInvites(t.Context(), []*archive.User{u}); restored && invites != before {
+				t.Fatal("restored invite sent again")
 			}
 		})
 	}

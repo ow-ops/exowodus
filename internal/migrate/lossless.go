@@ -37,15 +37,12 @@ func (im *Importer) VerifySessions(ctx context.Context, users []*archive.User) (
 		if user.Deactivated && im.DeactivatedIDOnly {
 			continue
 		}
-		finalized := false
-		if user.Locked || user.Suspended {
-			state, err := im.Archive.ReadImportState(user.UserID)
-			if err != nil {
-				failures = append(failures, Failure{Step: "sessions", Target: user.UserID, Error: err.Error()})
-				continue
-			}
-			finalized = state.Status && state.DestUserID == user.UserID
+		state, err := im.Archive.ReadImportState(user.UserID)
+		if err != nil {
+			failures = append(failures, Failure{Step: "sessions", Target: user.UserID, Error: err.Error()})
+			continue
 		}
+		finalized := (user.Locked || user.Suspended) && state.Status && state.DestUserID == user.UserID
 		secrets, err := im.Archive.ReadSecrets(user.UserID)
 		if err != nil || secrets == nil {
 			failures = append(failures, Failure{Step: "sessions", Target: user.UserID, Error: "source login data unavailable"})
@@ -54,6 +51,9 @@ func (im *Importer) VerifySessions(ctx context.Context, users []*archive.User) (
 		for _, token := range secrets.Tokens {
 			if ctx.Err() != nil {
 				return failures
+			}
+			if state.LoggedOut[token.DeviceID] {
+				continue
 			}
 			session, ok := sessions[token.Token]
 			target := user.UserID + "/" + token.DeviceID
@@ -313,7 +313,8 @@ func originalEventFields(raw json.RawMessage) (map[string]any, error) {
 			fields[k] = v
 		}
 	}
-	// Client APIs duplicate redacts in content.redacts for compatibility.
+	// Client APIs duplicate redacts in content.redacts for compatibility, and
+	// Continuwuity then drops everything else but a string reason.
 	if fields["type"] == "m.room.redaction" {
 		content, ok := fields["content"].(map[string]any)
 		if !ok {
@@ -332,8 +333,12 @@ func originalEventFields(raw json.RawMessage) (map[string]any, error) {
 		}
 		if hasNested {
 			fields["redacts"] = nested
-			delete(content, "redacts")
 		}
+		kept := map[string]any{}
+		if reason, ok := content["reason"].(string); ok {
+			kept["reason"] = reason
+		}
+		fields["content"] = kept
 	}
 	return fields, nil
 }

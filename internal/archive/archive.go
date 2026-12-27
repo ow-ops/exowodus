@@ -168,6 +168,8 @@ type RoomImportState struct {
 	Events         map[string]string `json:"events"`
 	Media          map[string]string `json:"media"`
 	Done           bool              `json:"done"`
+	// Unverifiable events can never be restored.
+	Unverifiable []string `json:"unverifiable,omitempty"`
 }
 
 type ExternalID struct {
@@ -231,6 +233,11 @@ type ImportState struct {
 	Status       bool              `json:"status_done,omitempty"`
 	Verified     bool              `json:"verified_done,omitempty"`
 	Knocks       map[string]bool   `json:"knocks_done,omitempty"`
+	Invites      map[string]bool   `json:"invites_done,omitempty"`
+	// LoggedOut lists the restored devices the user has since logged out.
+	LoggedOut map[string]bool `json:"logged_out,omitempty"`
+	// Applied holds the settings already restored, which users may have changed since.
+	Applied map[string]string `json:"applied,omitempty"`
 	// Original join rules of source rooms opened temporarily.
 	JoinRules map[string]json.RawMessage `json:"join_rules,omitempty"`
 }

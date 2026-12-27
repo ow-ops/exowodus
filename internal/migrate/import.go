@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -99,6 +101,8 @@ type Report struct {
 	AdminGranted    bool      `json:"admin_granted,omitempty"`
 	Failures        []Failure `json:"failures,omitempty"`
 	Warnings        []string  `json:"warnings,omitempty"`
+	// earlier is the user's report from a version before 0.0.14.
+	earlier *Report
 }
 
 type Failure struct {
@@ -173,6 +177,11 @@ func (im *Importer) PrepareUser(ctx context.Context, u *archive.User) (*UserJob,
 	state.DestUserID = acct.id
 	job := &UserJob{User: u, Report: &Report{SourceUserID: u.UserID, DestUserID: acct.id, Warnings: slices.Clone(u.VerificationWarnings)}, acct: acct, state: state}
 	rep := job.Report
+	if state.Applied == nil {
+		if rep.earlier, err = readReport(im.Archive.UserDir(u.UserID)); err != nil {
+			return nil, err
+		}
+	}
 	save := func() error { return job.save(im.Archive) }
 	slog.Info("importing user", "user", u.UserID, "dest", acct.id)
 	if u.Deactivated {
@@ -199,7 +208,9 @@ func (im *Importer) PrepareUser(ctx context.Context, u *archive.User) (*UserJob,
 
 	importProfile(ctx, acct.client, u, state, rep)
 
-	if u.Admin && im.Admin != nil && !state.Admin {
+	if u.Admin && (u.Locked || u.Suspended) {
+		rep.Warnings = append(rep.Warnings, "admin rights not granted: Continuwuity cannot lock or suspend admins")
+	} else if u.Admin && im.Admin != nil && !state.Admin {
 		if err := im.Admin.EnsureUserAdmin(ctx, acct.client, acct.id); err != nil {
 			rep.fail("admin", acct.id, err)
 		} else {
@@ -208,6 +219,9 @@ func (im *Importer) PrepareUser(ctx context.Context, u *archive.User) (*UserJob,
 	}
 	rep.AdminGranted = state.Admin
 
+	if len(u.Emails) > 1 {
+		rep.Warnings = append(rep.Warnings, "Continuwuity supports one email address per account; not restored: "+strings.Join(u.Emails[1:], ", "))
+	}
 	if len(u.Emails) > 0 && !state.Email {
 		if im.Admin == nil {
 			rep.fail("email", "", errors.New("restoring email addresses requires --to-admin-token"))
@@ -215,9 +229,6 @@ func (im *Importer) PrepareUser(ctx context.Context, u *archive.User) (*UserJob,
 			rep.fail("email", u.Emails[0], err)
 		} else {
 			state.Email = true
-			for _, e := range u.Emails[1:] {
-				rep.fail("email", e, errors.New("only one email address per account is supported by Continuwuity"))
-			}
 		}
 	}
 
@@ -296,6 +307,9 @@ func (im *Importer) importDevices(ctx context.Context, job *UserJob, secrets *ar
 		}
 	}
 	for _, d := range devices {
+		if job.state.LoggedOut[d.ID] {
+			continue
+		}
 		token := job.state.DeviceTokens[d.ID]
 		if job.state.Devices[d.ID] && token == "" {
 			return fmt.Errorf("completed device %s/%s has no destination token", job.User.UserID, d.ID)
@@ -309,8 +323,13 @@ func (im *Importer) importDevices(ctx context.Context, job *UserJob, secrets *ar
 				if !mx.IsCode(err, "M_UNKNOWN_TOKEN") {
 					return err
 				}
+				if job.state.Devices[d.ID] {
+					if err := im.keepLoggedOut(job, d.ID); err != nil {
+						return err
+					}
+					continue
+				}
 				token = ""
-				job.state.Devices[d.ID] = false
 			}
 		}
 		if token == "" {
@@ -377,6 +396,23 @@ func (im *Importer) importDevices(ctx context.Context, job *UserJob, secrets *ar
 		}
 	}
 	return nil
+}
+
+// keepLoggedOut drops the old tokens of a device the user logged out after an
+// earlier import.
+func (im *Importer) keepLoggedOut(job *UserJob, deviceID string) error {
+	slog.Info("device was logged out since the last import", "user", job.acct.id, "device", deviceID)
+	maps.DeleteFunc(im.oldSessions, func(_ string, s archive.Session) bool {
+		return s.UserID == job.acct.id && s.DeviceID == deviceID
+	})
+	if err := im.Archive.WriteSessions(im.oldSessions); err != nil {
+		return err
+	}
+	if job.state.LoggedOut == nil {
+		job.state.LoggedOut = map[string]bool{}
+	}
+	job.state.LoggedOut[deviceID] = true
+	return job.save(im.Archive)
 }
 
 func (im *Importer) addPendingPassword(destID string, p archive.PendingPassword) error {
@@ -468,8 +504,11 @@ func (im *Importer) FinishUser(ctx context.Context, job *UserJob, src *Session) 
 		return userID
 	}
 
-	importAccountData(ctx, acct.client, u, mapID, im.mapRoom, sameServer, rep)
-	importPushRules(ctx, acct.client, u, mapID, im.mapRoom, rep)
+	importAccountData(ctx, acct.client, u, mapID, im.mapRoom, sameServer, state, rep)
+	importPushRules(ctx, acct.client, u, mapID, im.mapRoom, state, rep)
+	if err := save(); err != nil {
+		return nil, err
+	}
 	if sameServer && len(u.Verified) > 0 && !state.Verified {
 		if err := importVerifications(ctx, acct.client, u.Verified); err != nil {
 			rep.fail("verifications", "", err)
@@ -687,6 +726,9 @@ func (im *Importer) importPushers(ctx context.Context, job *UserJob, pushers []a
 		}
 	}
 	for _, p := range pushers {
+		if job.state.LoggedOut[p.DeviceID] {
+			continue
+		}
 		token, ok := tokens[p.DeviceID]
 		if !ok {
 			job.Report.fail("pusher", p.DeviceID, errors.New("its device was not migrated"))
@@ -761,8 +803,16 @@ func (im *Importer) RestoreInvites(ctx context.Context, users []*archive.User) [
 			break
 		}
 		acct, ok := im.sessions[u.UserID]
-		if !ok {
+		if !ok || len(u.Invites) == 0 {
 			continue
+		}
+		state, err := im.Archive.ReadImportState(u.UserID)
+		if err != nil {
+			failures = append(failures, Failure{Step: "invite", Error: err.Error()})
+			continue
+		}
+		if state.Invites == nil {
+			state.Invites = map[string]bool{}
 		}
 		for _, inv := range u.Invites {
 			if ctx.Err() != nil {
@@ -771,7 +821,7 @@ func (im *Importer) RestoreInvites(ctx context.Context, users []*archive.User) [
 			if im.roomLeftInArchive(inv.RoomID) {
 				continue
 			}
-			if _, replayed := im.rooms[inv.RoomID]; replayed {
+			if _, replayed := im.rooms[inv.RoomID]; replayed || state.Invites[inv.RoomID] {
 				continue
 			}
 			inviter, ok := im.sessions[inv.Inviter]
@@ -783,7 +833,11 @@ func (im *Importer) RestoreInvites(ctx context.Context, users []*archive.User) [
 				err = errors.New("inviter was not migrated; bridge accounts need --appservice-registration")
 			}
 			if err == nil {
-				_, err = client.InviteUser(ctx, id.RoomID(inv.RoomID), &mautrix.ReqInviteUser{UserID: id.UserID(acct.id)})
+				var member event.MemberEventContent
+				_ = client.StateEvent(ctx, id.RoomID(inv.RoomID), event.StateMember, acct.id, &member)
+				if member.Membership != event.MembershipInvite && member.Membership != event.MembershipJoin {
+					_, err = client.InviteUser(ctx, id.RoomID(inv.RoomID), &mautrix.ReqInviteUser{UserID: id.UserID(acct.id)})
+				}
 			}
 			if ctx.Err() != nil {
 				return failures
@@ -791,6 +845,11 @@ func (im *Importer) RestoreInvites(ctx context.Context, users []*archive.User) [
 			if err != nil {
 				failures = append(failures, Failure{Step: "invite", Target: inv.RoomID,
 					Error: fmt.Sprintf("pending invite from %s to %s not restored: %v", inv.Inviter, acct.id, err)})
+				continue
+			}
+			state.Invites[inv.RoomID] = true
+			if err := im.Archive.WriteImportState(u.UserID, state); err != nil {
+				failures = append(failures, Failure{Step: "invite", Target: inv.RoomID, Error: err.Error()})
 			}
 		}
 	}
@@ -1069,11 +1128,33 @@ func (im *Importer) guestLoginSession(ctx context.Context, u *archive.User, migr
 	return im.saveMigrationSession(u, migration, c, "")
 }
 
+// applyOnce sets a value unless an earlier run did, as the user may have
+// changed it since.
+func applyOnce(state *archive.ImportState, rep *Report, step, target string, value any, set func() error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		rep.fail(step, target, err)
+		return
+	}
+	key, sum := step+" "+target, fmt.Sprintf("%x", sha256.Sum256(raw))
+	previous, known := state.Applied[key]
+	// Those versions did not record what they applied.
+	restored := !known && rep.earlier != nil && !slices.ContainsFunc(rep.earlier.Failures, func(f Failure) bool { return f.Step == step })
+	if previous != sum && !restored {
+		if err := set(); err != nil {
+			rep.fail(step, target, err)
+			return
+		}
+	}
+	if state.Applied == nil {
+		state.Applied = map[string]string{}
+	}
+	state.Applied[key] = sum
+}
+
 func importProfile(ctx context.Context, dest *mautrix.Client, u *archive.User, state *archive.ImportState, rep *Report) {
 	if u.DisplayName != "" {
-		if err := dest.SetDisplayName(ctx, u.DisplayName); err != nil {
-			rep.fail("displayname", "", err)
-		}
+		applyOnce(state, rep, "displayname", "", u.DisplayName, func() error { return dest.SetDisplayName(ctx, u.DisplayName) })
 	}
 	for key, value := range u.ProfileFields {
 		dec := json.NewDecoder(bytes.NewReader(value))
@@ -1083,14 +1164,13 @@ func importProfile(ctx context.Context, dest *mautrix.Client, u *archive.User, s
 			rep.fail("profile", key, err)
 			continue
 		}
-		if err := dest.SetProfileField(ctx, key, rewriteMXC(v, state.Media)); err != nil {
-			rep.fail("profile", key, err)
-		}
+		v = rewriteMXC(v, state.Media)
+		applyOnce(state, rep, "profile", key, v, func() error { return dest.SetProfileField(ctx, key, v) })
 	}
 	if u.StatusMsg != "" {
-		if err := dest.SetPresence(ctx, mautrix.ReqPresence{Presence: event.PresenceOffline, StatusMsg: u.StatusMsg}); err != nil {
-			rep.fail("status_msg", "", err)
-		}
+		applyOnce(state, rep, "status_msg", "", u.StatusMsg, func() error {
+			return dest.SetPresence(ctx, mautrix.ReqPresence{Presence: event.PresenceOffline, StatusMsg: u.StatusMsg})
+		})
 	}
 	if u.AvatarURL == "" {
 		return
@@ -1108,16 +1188,16 @@ func importProfile(ctx context.Context, dest *mautrix.Client, u *archive.User, s
 		}
 		mxc = u.AvatarURL
 	}
-	uri, err := id.ParseContentURI(mxc)
-	if err == nil {
-		err = dest.SetAvatarURL(ctx, uri)
-	}
-	if err != nil {
-		rep.fail("avatar", u.AvatarURL, err)
-	}
+	applyOnce(state, rep, "avatar", u.AvatarURL, mxc, func() error {
+		uri, err := id.ParseContentURI(mxc)
+		if err != nil {
+			return err
+		}
+		return dest.SetAvatarURL(ctx, uri)
+	})
 }
 
-func importAccountData(ctx context.Context, dest *mautrix.Client, u *archive.User, mapID, mapRoom func(string) string, keepIdentity bool, rep *Report) {
+func importAccountData(ctx context.Context, dest *mautrix.Client, u *archive.User, mapID, mapRoom func(string) string, keepIdentity bool, state *archive.ImportState, rep *Report) {
 	for typ, content := range u.AccountData {
 		out, ok, err := transformAccountData(typ, content, mapID, mapRoom, keepIdentity)
 		if err != nil {
@@ -1127,22 +1207,25 @@ func importAccountData(ctx context.Context, dest *mautrix.Client, u *archive.Use
 		if !ok {
 			continue
 		}
-		if err := dest.SetAccountData(ctx, typ, out); err != nil {
-			rep.fail("account_data", typ, err)
-		}
+		applyOnce(state, rep, "account_data", typ, out, func() error { return dest.SetAccountData(ctx, typ, out) })
 	}
 }
 
-func importPushRules(ctx context.Context, dest *mautrix.Client, u *archive.User, mapID, mapRoom func(string) string, rep *Report) {
+func importPushRules(ctx context.Context, dest *mautrix.Client, u *archive.User, mapID, mapRoom func(string) string, state *archive.ImportState, rep *Report) {
 	ops, err := pushRuleOps(u.PushRules, mapID, mapRoom)
 	if err != nil {
 		rep.fail("push_rules", "", err)
 		return
 	}
+	applyOnce(state, rep, "push_rules", "", ops, func() error { return applyPushRules(ctx, dest, ops) })
+}
+
+func applyPushRules(ctx context.Context, dest *mautrix.Client, ops []putOp) error {
 	// Each rule follows the last one created, so one rejected rule does not
 	// leave later rules of its kind without a position.
 	created := map[string]string{}
 	failed := map[string]bool{}
+	var errs []error
 	for _, op := range ops {
 		if failed[op.Rule] {
 			continue
@@ -1153,7 +1236,7 @@ func importPushRules(ctx context.Context, dest *mautrix.Client, u *archive.User,
 		u := op.url(dest)
 		_, err := dest.MakeRequest(ctx, http.MethodPut, u, op.Body, nil)
 		if err != nil && (!op.Optional || !mx.IsStatus(err, http.StatusNotFound)) {
-			rep.fail("push_rules", u, err)
+			errs = append(errs, fmt.Errorf("%s: %w", u, err))
 			if op.Create {
 				failed[op.Rule] = true
 			}
@@ -1163,6 +1246,7 @@ func importPushRules(ctx context.Context, dest *mautrix.Client, u *archive.User,
 			created[op.Kind] = op.Rule
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // importRoom is invited by the old account, else by a migrated member already
@@ -1372,6 +1456,18 @@ func transferPower(ctx context.Context, src *mautrix.Client, roomID, oldID, newI
 	}
 	_, err := src.SendStateEvent(ctx, room, event.StatePowerLevels, "", content)
 	return err
+}
+
+func readReport(dir string) (*Report, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "import-report.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rep := &Report{}
+	return rep, json.Unmarshal(data, rep)
 }
 
 func writeReport(dir string, rep *Report) error {

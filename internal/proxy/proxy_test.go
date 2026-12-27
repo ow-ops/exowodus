@@ -224,6 +224,11 @@ func TestShadowBan(t *testing.T) {
 		t.Fatalf("banned send: %d %s", rec.Code, rec.Body)
 	}
 	do(p, http.MethodPost, "/_matrix/client/v3/rooms/!r:ex/invite", "banned-token", `{"user_id":"@x:ex"}`)
+	do(p, http.MethodPut, "/_matrix/client/v3/rooms/!r:ex/redact/$e/1", "banned-token", `{}`)
+	do(p, http.MethodPost, "/_matrix/client/v3/createRoom", "banned-token", `{"invite":`)
+	lower := httptest.NewRequest(http.MethodPut, "/_matrix/client/v3/rooms/!r:ex/send/m.room.message/3", strings.NewReader(`{}`))
+	lower.Header.Set("Authorization", "bearer banned-token")
+	p.ServeHTTP(httptest.NewRecorder(), lower)
 	do(p, http.MethodPost, "/_matrix/client/v3/createRoom", "banned-token", `{"name":"n","invite":["@x:ex"]}`)
 	do(p, http.MethodPut, "/_matrix/client/v3/rooms/!r:ex/send/m.room.message/2", "user-token", `{"body":"hi"}`)
 

@@ -150,7 +150,7 @@ func TestCanceledImportSavesReportWithoutFinalNetworkChecks(t *testing.T) {
 	user := &archive.User{UserID: "@alice:example.org", Locked: true}
 	reports := []*migrate.Report{{SourceUserID: user.UserID, DestUserID: user.UserID, Failures: []migrate.Failure{{Step: "room", Error: "relay unavailable"}}}}
 	out := &reportCheckingWriter{t: t, path: filepath.Join(a.Dir, "import-report.json")}
-	err = finishImport(ctx, out, im, a, []*archive.User{user}, reports, nil)
+	err = finishImport(ctx, out, im, a, []*archive.User{user}, reports, nil, nil)
 	if !errors.Is(err, context.Canceled) || !out.wrote {
 		t.Fatalf("error=%v summary printed=%t", err, out.wrote)
 	}
@@ -169,6 +169,21 @@ func TestCanceledImportSavesReportWithoutFinalNetworkChecks(t *testing.T) {
 	}
 	if report.Complete || len(report.Users) != 1 || len(report.Users[0].Failures) != 1 || len(report.Failures) != 0 || !strings.Contains(strings.Join(report.Notes, "\n"), "interrupted") {
 		t.Fatalf("canceled report=%+v", report)
+	}
+}
+
+func TestFailedExportIsReportedAsIncomplete(t *testing.T) {
+	a, err := archive.Create(t.TempDir(), "example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := &migrate.Importer{Archive: a}
+	if err := finishImport(t.Context(), io.Discard, im, a, nil, nil, nil, errors.New("export failed")); err == nil {
+		t.Fatal("export error dropped")
+	}
+	raw, err := os.ReadFile(filepath.Join(a.Dir, "import-report.json"))
+	if err != nil || strings.Contains(string(raw), `"complete": true`) || !strings.Contains(string(raw), "export failed") {
+		t.Fatalf("report=%s error=%v", raw, err)
 	}
 }
 

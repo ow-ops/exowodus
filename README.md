@@ -504,6 +504,10 @@ Power transfers that need the old account require rerunning `migrate` while the
 source is still online. Account locks, suspensions and deactivations are deferred
 until the preceding migration steps succeed.
 
+Reruns keep profiles and settings changed since the last import, and devices
+that were logged out. Events signed with keys that are no longer available are
+reported as warnings; lossless archives still fail on them.
+
 Older archives may have marked failed steps complete. Upgrading does not repair
 those flags or recover skipped data. Compare against the source backup.
 

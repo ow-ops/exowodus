@@ -65,7 +65,7 @@ func (im *Importer) newReplay(ctx context.Context, room *archive.ArchivedRoom, r
 	if err != nil {
 		return nil, err
 	}
-	if r.st.NewRoomID != "" {
+	if r.st.NewRoomID != "" && !r.st.Done {
 		if err := r.loadJoined(ctx); err != nil {
 			return nil, err
 		}
@@ -540,6 +540,11 @@ func (r *replay) replayMember(ctx context.Context, ev roomEvent, content map[str
 		sender = r.owner
 	}
 	key, content := r.mapState("m.room.member", target, content, false)
+	if key == r.owner && (m == "leave" || m == "ban") {
+		// The owner has to finalize the room first.
+		r.rep.Skipped++
+		return
+	}
 	newID, err := r.putState(ctx, sender, "m.room.member", key, content, ev.OriginServerTS)
 	if err != nil && m == "join" && sender == key && !r.joined[key] {
 		// The original invite came from a remote user; invite locally.
@@ -676,6 +681,7 @@ func (r *replay) Finalize(ctx context.Context) error {
 	}
 
 	var finalPL map[string]any
+	ownerLeft := false
 	for _, k := range slices.Sorted(maps.Keys(r.final)) {
 		ev := r.final[k]
 		content, err := decodeContent(ev.Content)
@@ -689,6 +695,10 @@ func (r *replay) Finalize(ctx context.Context) error {
 			_, finalPL = r.mapState(ev.Type, "", content, true)
 			continue
 		case "m.room.member":
+			if r.mapUser(*ev.StateKey) == r.owner && membership(ev) != "join" {
+				ownerLeft = true
+				continue
+			}
 			r.finalizeMember(ctx, *ev.StateKey, content, current)
 			continue
 		}
@@ -728,6 +738,11 @@ func (r *replay) Finalize(ctx context.Context) error {
 	}
 	if err := failuresError(r.rep.Failures[before:]); err != nil {
 		return err
+	}
+	if ownerLeft {
+		if _, err := r.putState(ctx, r.owner, "m.room.member", r.owner, map[string]string{"membership": "leave"}, 0); err != nil {
+			return fmt.Errorf("leave as %s: %w", r.owner, err)
+		}
 	}
 	r.st.Done = true
 	return r.save()
@@ -844,7 +859,7 @@ func (im *Importer) ReplayRooms(ctx context.Context, rooms []*archive.ArchivedRo
 		progress.Count(ctx, "Finalize rooms", i, len(pending))
 		slog.Info("finalizing room", "room", job.room.RoomID)
 		r, err := im.loadReplay(ctx, job.room, job.report, false)
-		if err == nil {
+		if err == nil && !r.st.Done {
 			err = r.loadJoined(ctx)
 		}
 		if err != nil {

@@ -45,7 +45,7 @@ var (
 	tokenValidity   = regexp.MustCompile(`^/_matrix/client/v1/register/m\.login\.registration_token/validity$`)
 	oauthTokenPath  = regexp.MustCompile(`(?:/oauth2/token|^/_tuwunel/oidc/token|^/_continuwuity/oauth2/grant/token)$`)
 	// Shadow-banned users' events and invites are silently dropped.
-	shadowSend   = regexp.MustCompile(`^/_matrix/client/(?:r0|v3)/rooms/[^/]+/(?:send|state)/`)
+	shadowSend   = regexp.MustCompile(`^/_matrix/client/(?:r0|v3)/rooms/[^/]+/(?:send|state|redact)/`)
 	shadowIgnore = regexp.MustCompile(`^/_matrix/client/(?:r0|v3)/rooms/[^/]+/(?:invite|typing/[^/]+)$`)
 	createRoom   = regexp.MustCompile(`^/_matrix/client/(?:r0|v3)/createRoom$`)
 )
@@ -241,8 +241,14 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p.rp.ServeHTTP(w, r)
 }
 
+// bearerToken accepts any case for the scheme, as Continuwuity does.
+func bearerToken(r *http.Request) (string, bool) {
+	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	return token, strings.EqualFold(scheme, "Bearer")
+}
+
 func (p *Proxy) translateToken(r *http.Request) {
-	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+	if token, ok := bearerToken(r); ok {
 		if s, ok := p.session(token); ok {
 			r.Header.Set("Authorization", "Bearer "+s.Token)
 		}
@@ -302,7 +308,7 @@ func (p *Proxy) userOf(r *http.Request) string {
 }
 
 func (p *Proxy) identityOf(r *http.Request) cachedUser {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	token, ok := bearerToken(r)
 	if !ok || token == "" {
 		token = r.URL.Query().Get("access_token")
 	}
@@ -380,7 +386,8 @@ func (p *Proxy) shadowBan(w http.ResponseWriter, r *http.Request) bool {
 	body, err := readBody(r)
 	var req map[string]json.RawMessage
 	if err != nil || json.Unmarshal(body, &req) != nil {
-		return false
+		writeError(w, http.StatusBadRequest, "M_BAD_JSON", "Invalid room creation request")
+		return true
 	}
 	delete(req, "invite")
 	delete(req, "invite_3pid")

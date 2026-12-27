@@ -2,6 +2,9 @@ package relay
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,5 +126,61 @@ func TestSourceKeyResponseRejectsConflictingArchivedKey(t *testing.T) {
 	rl := New("relay.test", "source.test", current, map[string][]json.RawMessage{"source.test": {raw}})
 	if _, err := rl.keyResponse("source.test"); err == nil {
 		t.Fatal("conflicting source key was published")
+	}
+}
+
+func TestCachedKeyResponsesKeepReplacedKeysAndSignatures(t *testing.T) {
+	const server = "remote.test"
+	old, current := federation.GenerateSigningKey(), federation.GenerateSigningKey()
+	old.ID, current.ID = "ed25519:old", "ed25519:new"
+	document := func(key *federation.SigningKey, validUntil int64) json.RawMessage {
+		fields := map[string]any{
+			"server_name": server, "valid_until_ts": validUntil, "tls_fingerprints": []any{},
+			"verify_keys": map[string]any{string(key.ID): map[string]any{"key": key.Pub}},
+		}
+		sig, err := key.SignJSON(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields["signatures"] = map[string]any{server: map[string]any{string(key.ID): sig}}
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	rl := New("relay.test", "source.test", federation.GenerateSigningKey(), map[string][]json.RawMessage{
+		server: {document(old, 1000), document(current, 2000)},
+	})
+	post := httptest.NewRecorder()
+	rl.postKeyResponses(post, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"server_keys":{"remote.test":{},"unknown.test":{}}}`)))
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.SetPathValue("serverName", server)
+	get := httptest.NewRecorder()
+	rl.queryKeys(get, request)
+	for name, recorder := range map[string]*httptest.ResponseRecorder{"POST": post, "GET": get} {
+		var response struct {
+			ServerKeys []json.RawMessage `json:"server_keys"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if len(response.ServerKeys) != 2 {
+			t.Fatalf("%s: %d key responses, want 2", name, len(response.ServerKeys))
+		}
+		for i, key := range []*federation.SigningKey{current, old} {
+			if err := signutil.VerifyJSON(server, key.ID, key.Pub, response.ServerKeys[i]); err != nil {
+				t.Errorf("%s: server signature: %v", name, err)
+			}
+			if err := signutil.VerifyJSON(rl.Name, rl.key.ID, rl.key.Pub, response.ServerKeys[i]); err != nil {
+				t.Errorf("%s: relay signature: %v", name, err)
+			}
+		}
+	}
+	request.SetPathValue("serverName", "unknown.test")
+	missing := httptest.NewRecorder()
+	rl.queryKeys(missing, request)
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("unknown server: HTTP %d", missing.Code)
 	}
 }

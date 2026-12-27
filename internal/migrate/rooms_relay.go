@@ -149,8 +149,9 @@ func (im *Importer) relayRoom(ctx context.Context, room *archive.ArchivedRoom, r
 		return err
 	}
 	if r.st.Done {
+		r.warnUnverifiable()
 		if im.RequireLossless || im.bridgePreservation || len(im.Bridges) > 0 || !r.st.OriginalEvents {
-			if err := verifyOriginalRoomEvents(ctx, r.relayReaders(owner, members), room.RoomID, room.Version, im.Archive.RoomEventsIter(room.RoomID)); err != nil {
+			if err := verifyOriginalRoomEvents(ctx, r.relayReaders(owner, members), room.RoomID, room.Version, r.restorableEvents()); err != nil {
 				return err
 			}
 			r.st.OriginalEvents = true
@@ -212,6 +213,9 @@ func (im *Importer) relayRoom(ctx context.Context, room *archive.ArchivedRoom, r
 		slog.Warn("some events are still missing; reading the room again", "room", room.RoomID, "events", remaining)
 		backfilled, err = backfillRoomEvents(ctx, readers, room.RoomID, im.Archive.RoomEventsIter(room.RoomID), rl)
 	}
+	if err != nil && !im.RequireLossless {
+		err = r.acceptUnverifiable(ctx, rl, err)
+	}
 	if err != nil {
 		if rl.Offering(room.RoomID) {
 			return fmt.Errorf("backfill: Continuwuity asked other servers instead of the relay; check that %s is in its trusted_servers and retry: %w", rl.Name, err)
@@ -220,7 +224,7 @@ func (im *Importer) relayRoom(ctx context.Context, room *archive.ArchivedRoom, r
 	}
 	rep.Replayed = backfilled
 	if im.RequireLossless || im.bridgePreservation || len(im.Bridges) > 0 {
-		if err := verifyOriginalRoomEvents(ctx, readers, room.RoomID, room.Version, im.Archive.RoomEventsIter(room.RoomID)); err != nil {
+		if err := verifyOriginalRoomEvents(ctx, readers, room.RoomID, room.Version, r.restorableEvents()); err != nil {
 			return err
 		}
 	}
@@ -264,19 +268,94 @@ func (im *Importer) relayRoom(ctx context.Context, room *archive.ArchivedRoom, r
 	}
 	// Remove the relay only after history and all room restoration succeeded.
 	if r.joined[rl.UserID()] {
-		if err := rl.Leave(ctx, room.RoomID); err != nil {
-			return fmt.Errorf("remove relay member: %w", err)
+		if err := r.removeRelay(ctx, rl, c); err != nil {
+			return err
 		}
+	}
+	r.st.Done, r.st.OriginalEvents = true, true
+	return r.save()
+}
+
+// removeRelay has the relay leave, or else be kicked. A policy server can
+// refuse both for good, which must not keep the restored room incomplete.
+func (r *replay) removeRelay(ctx context.Context, rl *relay.Relay, c *mautrix.Client) error {
+	roomID := id.RoomID(r.room.RoomID)
+	left := func() error {
 		var member event.MemberEventContent
-		if err := c.StateEvent(ctx, id.RoomID(room.RoomID), event.StateMember, rl.UserID(), &member); err != nil {
+		if err := c.StateEvent(ctx, roomID, event.StateMember, rl.UserID(), &member); err != nil {
 			return fmt.Errorf("verify relay departure: %w", err)
 		}
 		if member.Membership != event.MembershipLeave {
 			return errors.New("relay departure did not update destination membership")
 		}
+		return nil
 	}
-	r.st.Done, r.st.OriginalEvents = true, true
+	err := rl.Leave(ctx, r.room.RoomID)
+	if err == nil {
+		err = left()
+	}
+	if err == nil {
+		return nil
+	}
+	_, kickErr := c.KickUser(ctx, roomID, &mautrix.ReqKickUser{UserID: id.UserID(rl.UserID())})
+	if kickErr == nil {
+		kickErr = left()
+	}
+	if kickErr == nil || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	r.rep.Warnings = append(r.rep.Warnings, fmt.Sprintf("room restored, but %s could not leave (%v) or be kicked (%v); kick it later", rl.UserID(), err, kickErr))
+	return nil
+}
+
+// acceptUnverifiable drops from an incomplete backfill the events the
+// destination can never accept, and records them.
+func (r *replay) acceptUnverifiable(ctx context.Context, rl *relay.Relay, err error) error {
+	var incomplete *incompleteBackfillError
+	if !errors.As(err, &incomplete) {
+		return err
+	}
+	lost, lostErr := rl.Unverifiable(ctx, r.room.RoomID, slices.Sorted(maps.Keys(incomplete.missing)))
+	if lostErr != nil {
+		return fmt.Errorf("%w; check signatures: %w", err, lostErr)
+	}
+	r.st.Unverifiable = lost
+	r.warnUnverifiable()
+	for _, eventID := range lost {
+		delete(incomplete.missing, eventID)
+	}
+	if len(incomplete.missing) > 0 {
+		return err
+	}
 	return r.save()
+}
+
+func (r *replay) warnUnverifiable() {
+	if n := len(r.st.Unverifiable); n > 0 {
+		r.rep.Warnings = append(r.rep.Warnings, fmt.Sprintf("%d events were not restored: the keys that signed them are no longer available", n))
+	}
+}
+
+// restorableEvents returns the archived events without the unverifiable ones.
+func (r *replay) restorableEvents() iter.Seq2[json.RawMessage, error] {
+	events := r.im.Archive.RoomEventsIter(r.room.RoomID)
+	if len(r.st.Unverifiable) == 0 {
+		return events
+	}
+	lost := map[string]bool{}
+	for _, eventID := range r.st.Unverifiable {
+		lost[eventID] = true
+	}
+	return func(yield func(json.RawMessage, error) bool) {
+		for raw, err := range events {
+			if ev, decodeErr := decodeEvent(raw); err == nil && decodeErr == nil && lost[ev.EventID] {
+				continue
+			}
+			if !yield(raw, err) {
+				return
+			}
+		}
+	}
 }
 
 // roomReader reads a room as an archived user's destination account.

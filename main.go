@@ -850,7 +850,7 @@ after replacing Synapse with Continuwuity on the same server name.`,
 			}
 			progress.Count(ctx, "Finish accounts", len(jobs), len(jobs))
 			printRoomSummary(cmd.OutOrStdout(), roomReports)
-			finishErr := finishImport(ctx, cmd.OutOrStdout(), im, a, users, reports, roomReports)
+			finishErr := finishImport(ctx, cmd.OutOrStdout(), im, a, users, reports, roomReports, nil)
 			if failed > 0 {
 				return errors.Join(finishErr, fmt.Errorf("%d of %d users failed", failed, len(users)))
 			}
@@ -982,7 +982,7 @@ over its power level, so invite-only and local-only rooms are kept.`,
 				err = errors.Join(err, derr)
 			}
 			err = errors.Join(err, exp.ExportDepartedRooms(ctx, nil), exp.ExportServer(ctx))
-			return errors.Join(err, finishImport(ctx, cmd.OutOrStdout(), im, a, users, reports, nil))
+			return finishImport(ctx, cmd.OutOrStdout(), im, a, users, reports, nil, err)
 		},
 	}
 	src.register(cmd)
@@ -1115,7 +1115,7 @@ func registerAppservice(ctx context.Context, im *migrate.Importer) (unregister f
 	}, nil
 }
 
-func finishImport(ctx context.Context, out io.Writer, im *migrate.Importer, a *archive.Archive, users []*archive.User, reports []*migrate.Report, rooms []*migrate.RoomReport) error {
+func finishImport(ctx context.Context, out io.Writer, im *migrate.Importer, a *archive.Archive, users []*archive.User, reports []*migrate.Report, rooms []*migrate.RoomReport, exportErr error) error {
 	var notes []string
 	var failures []migrate.Failure
 	if ctx.Err() == nil {
@@ -1124,6 +1124,9 @@ func finishImport(ctx context.Context, out io.Writer, im *migrate.Importer, a *a
 	if ctx.Err() == nil {
 		slog.Info("restoring server data")
 		notes, failures = im.ImportServer(ctx)
+	}
+	if exportErr != nil {
+		failures = append(failures, migrate.Failure{Step: "migrate", Error: exportErr.Error()})
 	}
 	notes = append(notes, im.HeldBridgeNotes()...)
 	if ctx.Err() == nil {
@@ -1161,7 +1164,7 @@ func finishImport(ctx context.Context, out io.Writer, im *migrate.Importer, a *a
 		slog.Info("import report written", "complete", complete)
 	}
 	printSummary(out, a, users, reports, failures, notes)
-	return errors.Join(ctx.Err(), reportErr, migrationFailures(reports, rooms, failures))
+	return errors.Join(ctx.Err(), exportErr, reportErr, migrationFailures(reports, rooms, failures))
 }
 
 func migrationFailures(users []*migrate.Report, rooms []*migrate.RoomReport, failures []migrate.Failure) error {

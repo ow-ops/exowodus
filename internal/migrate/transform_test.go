@@ -265,7 +265,7 @@ func TestImportPushRulesSkipsRejectedRulePosition(t *testing.T) {
 	defer srv.Close()
 	rep := &Report{}
 	same := func(id string) string { return id }
-	importPushRules(t.Context(), mx.MustNew(srv.URL, "token"), &archive.User{PushRules: json.RawMessage(raw)}, same, same, rep)
+	importPushRules(t.Context(), mx.MustNew(srv.URL, "token"), &archive.User{PushRules: json.RawMessage(raw)}, same, same, &archive.ImportState{}, rep)
 	want := []string{"a?", "b?after=a", "c?after=a", "d?after=c"}
 	if !reflect.DeepEqual(got, want) || len(rep.Failures) != 1 {
 		t.Fatalf("requests %q, failures %+v", got, rep.Failures)

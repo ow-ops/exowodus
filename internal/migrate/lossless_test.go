@@ -26,7 +26,7 @@ func TestOriginalRedactionFields(t *testing.T) {
 		{"invalid nested target", `"redacts":"$target","content":{}`, `"redacts":"$target","content":{"redacts":42}`, false},
 		{"changed reason", `"redacts":"$target","content":{"reason":"spam"}`, `"redacts":"$target","content":{"reason":"changed","redacts":"$target"}`, false},
 		{"removed content", `"redacts":"$target","content":{"reason":"spam"}`, `"redacts":"$target","content":{"redacts":"$target"}`, false},
-		{"custom content", `"redacts":"$target","content":{"custom":"keep"}`, `"redacts":"$target","content":{"custom":"keep","redacts":"$target"}`, true},
+		{"dropped content", `"redacts":"$target","content":{"custom":1,"reason":null}`, `"redacts":"$target","content":{"redacts":"$target"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want, err := originalEventFields(json.RawMessage(`{"type":"m.room.redaction",` + tc.original + `}`))

@@ -143,11 +143,13 @@ func TestOrdinaryMemberRestoresRoomThroughTrustedRelay(t *testing.T) {
 		invite      int
 		public      bool
 		ignoreLeave bool
+		kick        bool
 		resume      bool
 	}{
 		{name: "ordinary invitation", rule: "invite"},
 		{name: "public join without invite power", rule: "public", invite: 50, public: true},
-		{name: "departure must be confirmed", rule: "invite", ignoreLeave: true},
+		{name: "refused departure", rule: "invite", ignoreLeave: true},
+		{name: "kicked after a refused departure", rule: "invite", ignoreLeave: true, kick: true},
 		{name: "resume remote-created room", rule: "invite", resume: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,6 +207,14 @@ func TestOrdinaryMemberRestoresRoomThroughTrustedRelay(t *testing.T) {
 					}
 					left = !tc.ignoreLeave
 					_, _ = w.Write([]byte(`{}`))
+				case strings.HasSuffix(req.URL.Path, "/kick"):
+					if !tc.ignoreLeave {
+						t.Error("relay kicked after leaving")
+					}
+					if left = tc.kick; !left {
+						w.WriteHeader(http.StatusForbidden)
+					}
+					_, _ = w.Write([]byte(`{}`))
 				case req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/state/m.room.member/"+member):
 					if !joined {
 						w.WriteHeader(http.StatusForbidden)
@@ -236,10 +246,10 @@ func TestOrdinaryMemberRestoresRoomThroughTrustedRelay(t *testing.T) {
 				t.Fatal(err)
 			}
 			reports, rest := r.im.RelayRooms(t.Context(), []*archive.ArchivedRoom{r.room}, rl)
-			if tc.ignoreLeave {
+			if tc.ignoreLeave && !tc.kick {
 				state, err := r.im.Archive.ReadRoomState(r.room.RoomID)
-				if err != nil || state.Done || len(reports) != 1 || len(reports[0].Failures) != 1 || !strings.Contains(reports[0].Failures[0].Error, "departure did not update") {
-					t.Fatalf("unconfirmed departure state=%+v reports=%+v error=%v", state, reports, err)
+				if err != nil || !state.Done || len(reports) != 1 || len(reports[0].Failures) != 0 || len(reports[0].Warnings) != 1 {
+					t.Fatalf("refused departure state=%+v reports=%+v error=%v", state, reports, err)
 				}
 				return
 			}
