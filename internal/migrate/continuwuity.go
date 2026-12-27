@@ -21,6 +21,8 @@ import (
 
 const commandTimeout = 2 * time.Minute
 
+var errReplyTooLarge = errors.New("the reply was too large to send as text")
+
 type ContinuwuityAdmin struct {
 	client *mautrix.Client
 	room   id.RoomID
@@ -87,11 +89,18 @@ func (a *ContinuwuityAdmin) Run(ctx context.Context, command string) (string, er
 			return "", err
 		}
 		for _, ev := range page.Chunk {
+			if ev.ID == sent.EventID {
+				break
+			}
 			if string(ev.Sender) != a.bot {
 				continue
 			}
 			_ = ev.Content.ParseRaw(ev.Type)
 			msg := ev.Content.AsMessage()
+			// Large replies are sent as files, without the reply relation.
+			if msg.MsgType == event.MsgFile {
+				return "", fmt.Errorf("admin command %q: %w", firstLine(command), errReplyTooLarge)
+			}
 			if msg.RelatesTo == nil || msg.RelatesTo.GetReplyTo() != sent.EventID {
 				continue
 			}

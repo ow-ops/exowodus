@@ -61,6 +61,38 @@ func TestAdminCommandRejections(t *testing.T) {
 	}
 }
 
+func TestBridgeQueueTooLargeForText(t *testing.T) {
+	const file = `{"event_id":"$file","type":"m.room.message","sender":"@conduit:example.org","content":{"msgtype":"m.file","body":"Output was too large to send as text.","filename":"output.md","url":"mxc://example.org/output"}}`
+	const command = `{"event_id":"$command","type":"m.room.message","sender":"@admin:example.org","content":{"msgtype":"m.text","body":"!admin"}}`
+	const empty = `{"event_id":"$reply","type":"m.room.message","sender":"@conduit:example.org","content":{"msgtype":"m.notice","body":"Query completed:\n\n` + "```rs\\n[]\\n```" + `","m.relates_to":{"m.in_reply_to":{"event_id":"$command"}}}}`
+	for name, tc := range map[string]struct {
+		first   string
+		pending bool
+	}{
+		"file reply":               {file + "," + command, true},
+		"file of an older command": {command + "," + file, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chunk := tc.first
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPut {
+					_, _ = w.Write([]byte(`{"event_id":"$command"}`))
+					return
+				}
+				fmt.Fprintf(w, `{"chunk":[%s]}`, chunk)
+				chunk = empty
+			}))
+			defer api.Close()
+			admin := &ContinuwuityAdmin{client: mx.MustNew(api.URL, "admin"), room: "!admins:example.org", bot: "@conduit:example.org"}
+			pending, err := (&Bridge{ID: "bridge"}).DeliveriesPending(t.Context(), admin)
+			if err != nil || pending != tc.pending {
+				t.Fatalf("pending=%t error=%v", pending, err)
+			}
+		})
+	}
+}
+
 func TestLinkSSORejectsUnsafeSubjects(t *testing.T) {
 	for _, subject := range []string{"Alice Smith", "alice\nsmith", "--help", ""} {
 		t.Run(subject, func(t *testing.T) {

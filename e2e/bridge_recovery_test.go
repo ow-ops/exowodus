@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,12 +68,20 @@ func TestBridgeRecoveryLive(t *testing.T) {
 	must(t, err)
 	must(t, b.Hold(ctx, admin))
 	old := send(t, ctx, c, room, "m.room.message", map[string]any{"msgtype": "m.text", "body": "!bridge old-command"})
+	history := map[string]bool{old: true}
+	// Enough for Continuwuity to send the queue as a file.
+	for i := range 150 {
+		history[send(t, ctx, c, room, "m.room.message", map[string]any{"msgtype": "m.text", "body": fmt.Sprintf("history %d", i)})] = true
+	}
+	if _, err := admin.Run(ctx, "!admin query sending queued-requests --appservice-id="+b.ID); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("queue reply: %v, want one too large for text", err)
+	}
 	pending, err := b.DeliveriesPending(ctx, admin)
 	must(t, err)
 	if !pending {
 		t.Fatal("held history was discarded instead of queued")
 	}
-	filter, err := proxy.NewBridgeFilter(bridge.URL, b.HSToken, map[string]bool{old: true})
+	filter, err := proxy.NewBridgeFilter(bridge.URL, b.HSToken, history)
 	must(t, err)
 	listener, err := net.Listen("tcp", ":0")
 	must(t, err)
@@ -108,7 +117,7 @@ func TestBridgeRecoveryLive(t *testing.T) {
 		t.Fatalf("bridge received %v, want only %s", delivered, fresh)
 	}
 	removed, forwarded := filter.Counts()
-	if removed != 1 || forwarded != 1 {
+	if removed != uint64(len(history)) || forwarded != 1 {
 		t.Fatalf("deliveries filtered=%d forwarded=%d", removed, forwarded)
 	}
 	var stored struct {

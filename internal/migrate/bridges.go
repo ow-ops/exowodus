@@ -223,8 +223,13 @@ func (b *Bridge) DeliveriesPending(ctx context.Context, admin *ContinuwuityAdmin
 	if strings.ContainsAny(b.ID, " \t\r\n") {
 		return false, errors.New("appservice ID contains whitespace")
 	}
-	for _, command := range []string{"queued-requests", "active-requests-for"} {
+	// Check the small active batch first, as listing a long queue is slow, and
+	// again last, as queued events may have moved to it.
+	for _, command := range []string{"active-requests-for", "queued-requests", "active-requests-for"} {
 		body, err := admin.Run(ctx, "!admin query sending "+command+" --appservice-id="+b.ID)
+		if errors.Is(err, errReplyTooLarge) {
+			return true, nil
+		}
 		if err != nil {
 			return false, err
 		}
