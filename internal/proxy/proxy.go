@@ -256,7 +256,8 @@ func (p *Proxy) translateToken(r *http.Request) {
 }
 
 func (p *Proxy) session(token string) (archive.Session, bool) {
-	if token == "" {
+	// Guest keys are built from the user ID, so they are not secret.
+	if token == "" || strings.HasPrefix(token, archive.GuestSessionKey("")) {
 		return archive.Session{}, false
 	}
 	if s, ok := p.sessions[token]; ok {
