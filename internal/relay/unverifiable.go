@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"time"
 
@@ -21,7 +22,7 @@ var errKeyUnknown = errors.New("signing key is unknown")
 
 // Unverifiable returns the given archived events that the destination can never
 // accept: the key that signed them, or an event that authorizes them, was
-// replaced under the same ID or is no longer available from any server.
+// replaced under the same ID or cannot be obtained.
 func (rl *Relay) Unverifiable(ctx context.Context, roomID string, eventIDs []string) ([]string, error) {
 	r := rl.room(roomID)
 	if r == nil {
@@ -35,7 +36,7 @@ func (rl *Relay) Unverifiable(ctx context.Context, roomID string, eventIDs []str
 	for _, p := range events {
 		for _, server := range rl.foreignSigners(p) {
 			for keyID := range p.Signatures[server] {
-				if keyID == policyServerKeyID {
+				if keyID == policyServerKeyID || !validKeyID.MatchString(string(keyID)) {
 					continue
 				}
 				if query[server] == nil {
@@ -65,7 +66,7 @@ func (rl *Relay) Unverifiable(ctx context.Context, roomID string, eventIDs []str
 	for server := range query {
 		for _, raw := range rl.cachedKeys[server] {
 			var keys federation.ServerKeyResponse
-			if json.Unmarshal(raw, &keys) == nil && keys.ServerName == server {
+			if json.Unmarshal(raw, &keys) == nil && keys.ServerName == server && readableKeys(&keys) {
 				archived[server] = append(archived[server], &keys)
 			}
 		}
@@ -92,6 +93,24 @@ func (rl *Relay) Unverifiable(ctx context.Context, roomID string, eventIDs []str
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(eventIDs), func(eventID string) bool { return !lost[eventID] }), nil
+}
+
+var validKeyID = regexp.MustCompile(`^ed25519:[\p{L}\p{N}_]+$`)
+
+// readableKeys is false if any key ID is invalid: Continuwuity then drops the
+// whole document.
+func readableKeys(keys *federation.ServerKeyResponse) bool {
+	for keyID := range keys.VerifyKeys {
+		if !validKeyID.MatchString(string(keyID)) {
+			return false
+		}
+	}
+	for keyID := range keys.OldVerifyKeys {
+		if !validKeyID.MatchString(string(keyID)) {
+			return false
+		}
+	}
+	return true
 }
 
 // authChains reads the events and everything the archive holds of their auth chains.

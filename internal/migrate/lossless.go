@@ -300,6 +300,29 @@ func hasThreadReceipt(v any) bool {
 }
 
 // Redactions preserve event IDs, so compare content as well.
+// Continuwuity renames these event types for clients.
+var servedTypes = map[string]string{
+	"m.audio":                 "org.matrix.msc1767.audio",
+	"m.beacon":                "org.matrix.msc3672.beacon",
+	"m.beacon_info":           "org.matrix.msc3672.beacon_info",
+	"m.call.member":           "org.matrix.msc3401.call.member",
+	"m.call.notify":           "org.matrix.msc4075.call.notify",
+	"m.emote":                 "org.matrix.msc1767.emote",
+	"m.encrypted":             "org.matrix.msc1767.encrypted",
+	"m.file":                  "org.matrix.msc1767.file",
+	"m.image":                 "org.matrix.msc1767.image",
+	"m.member_hints":          "io.element.functional_members",
+	"m.message":               "org.matrix.msc1767.message",
+	"m.room.language":         "org.matrix.msc4334.room.language",
+	"m.room.presence_sharing": "org.continuwuity.presence_v2.msc4495.room.presence_sharing",
+	"m.room.retention":        "org.matrix.msc1763.retention",
+	"m.rtc.decline":           "org.matrix.msc4310.rtc.decline",
+	"m.rtc.notification":      "org.matrix.msc4075.rtc.notification",
+	"m.video":                 "org.matrix.msc1767.video",
+	"m.voice":                 "org.matrix.msc3245.voice.v2",
+	"org.matrix.call.sdp_stream_metadata_changed": "m.call.sdp_stream_metadata_changed",
+}
+
 func originalEventFields(raw json.RawMessage) (map[string]any, error) {
 	var event map[string]any
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -312,6 +335,9 @@ func originalEventFields(raw json.RawMessage) (map[string]any, error) {
 		if v, ok := event[k]; ok {
 			fields[k] = v
 		}
+	}
+	if typ, ok := fields["type"].(string); ok && servedTypes[typ] != "" {
+		fields["type"] = servedTypes[typ]
 	}
 	// Client APIs duplicate redacts in content.redacts for compatibility, and
 	// Continuwuity then drops everything else but a string reason.

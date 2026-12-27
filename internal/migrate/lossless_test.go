@@ -39,6 +39,14 @@ func TestOriginalRedactionFields(t *testing.T) {
 			}
 		})
 	}
+	image, err := originalEventFields(json.RawMessage(`{"type":"m.image","content":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, err := originalEventFields(json.RawMessage(`{"type":"org.matrix.msc1767.image","content":{}}`))
+	if err != nil || !reflect.DeepEqual(image, served) {
+		t.Fatalf("renamed type: %v, served as %v", image, served)
+	}
 	message, err := originalEventFields(json.RawMessage(`{"type":"m.room.message","content":{"redacts":"$target"}}`))
 	if err != nil || message["content"].(map[string]any)["redacts"] != "$target" {
 		t.Fatal("normalized a non-redaction event")

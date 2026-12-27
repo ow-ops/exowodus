@@ -67,6 +67,15 @@ func TestUnverifiable(t *testing.T) {
 		}
 		cached[server] = []json.RawMessage{raw}
 	}
+	hyphenated := key()
+	unreadable := document("hyphen.test", hyphenated)
+	unreadable["old_verify_keys"] = map[string]any{"ed25519:old-key": map[string]any{"key": hyphenated.Pub, "expired_ts": 1}}
+	raw, err := json.Marshal(unreadable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached["hyphen.test"] = []json.RawMessage{raw}
+	refused := add("hyphen.test", hyphenated)
 	good, archived := add("known.test", known), add("archived.test", onlyArchived)
 	lost, unknown := add("replaced.test", replaced), add("gone.test", gone)
 	dependent := add("known.test", known, id.EventID(lost))
@@ -87,8 +96,8 @@ func TestUnverifiable(t *testing.T) {
 	if err := rl.Trust(t.Context(), peer, mx.MustNew(api.URL, "")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := rl.Unverifiable(t.Context(), roomID, []string{good, archived, lost, unknown, dependent})
-	if err != nil || !slices.Equal(got, []string{lost, unknown, dependent}) {
-		t.Fatalf("unverifiable=%v error=%v, want %v", got, err, []string{lost, unknown, dependent})
+	got, err := rl.Unverifiable(t.Context(), roomID, []string{good, archived, lost, unknown, dependent, refused})
+	if want := []string{lost, unknown, dependent, refused}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("unverifiable=%v error=%v, want %v", got, err, want)
 	}
 }

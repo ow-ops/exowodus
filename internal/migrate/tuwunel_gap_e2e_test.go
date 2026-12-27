@@ -69,6 +69,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 		ignored       bool
 		rotated       bool
 		replaced      bool
+		unreadable    bool
 	}{
 		{name: "fresh v11", version: "11"},
 		{name: "fresh v12", version: "12"},
@@ -94,6 +95,9 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 		// It reused the key ID and no copy of the old key is left.
 		{name: "replaced key v11", version: "11", rotated: true, replaced: true},
 		{name: "replaced key v12", version: "12", rotated: true, replaced: true},
+		// Continuwuity rejects key IDs with hyphens.
+		{name: "unreadable keys v11", version: "11", rotated: true, unreadable: true},
+		{name: "unreadable keys v12", version: "12", rotated: true, unreadable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			version := tc.version
@@ -194,6 +198,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			delete(data.BeforeEventGroups, oldPower)
 			data.Timeline = slices.DeleteFunc(data.Timeline, func(eid string) bool { return eid == oldPower })
 			data.required[oldPower] &^= timelineEvent
+			add("m.image", nil, map[string]any{"msgtype": "m.image", "body": "image.png"})
 			// More than one Continuwuity backfill page (100 events), with
 			// branches that a later event merges, as dummy events do.
 			for i := range 250 {
@@ -311,6 +316,9 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 				"server_name": gone, "valid_until_ts": time.Now().Add(time.Hour).UnixMilli(), "tls_fingerprints": []any{},
 				"verify_keys": map[string]any{string(oldKey.ID): map[string]any{"key": oldKey.Pub}},
 			}
+			if tc.unreadable {
+				document["old_verify_keys"] = map[string]any{"ed25519:old-key-1": map[string]any{"key": newKey.Pub, "expired_ts": 1}}
+			}
 			signature, err := oldKey.SignJSON(document)
 			if err != nil {
 				t.Fatal(err)
@@ -382,7 +390,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			im := &Importer{RequireLossless: !tc.replaced, Archive: a, Dest: c, Admin: admin, Appservice: as, Migrated: map[string]bool{alice: true}}
+			im := &Importer{RequireLossless: !tc.replaced && !tc.unreadable, Archive: a, Dest: c, Admin: admin, Appservice: as, Migrated: map[string]bool{alice: true}}
 			reports, rest := im.RelayRooms(ctx, []*archive.ArchivedRoom{room}, rl)
 			if len(rest) != 0 || len(reports) != 1 {
 				t.Fatalf("reports=%v rest=%v", reports, rest)
@@ -390,7 +398,7 @@ func TestTuwunelDummyGapLive(t *testing.T) {
 			if len(reports[0].Failures) != 0 {
 				t.Fatal(reports[0].Failures)
 			}
-			if tc.replaced {
+			if tc.replaced || tc.unreadable {
 				st, err := a.ReadRoomState(roomID)
 				if err != nil || len(st.Unverifiable) != 2 || len(reports[0].Warnings) != 1 {
 					t.Fatalf("state=%+v warnings=%v error=%v, want bob's join and message unverifiable", st, reports[0].Warnings, err)
