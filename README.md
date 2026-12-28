@@ -233,14 +233,13 @@ Docker, add `--upstream http://localhost:<published-bridge-port>`. Keep the
 registration file's original bridge URL; the command changes only the server's
 copy. Older archives must pass the same source queue and original-event checks.
 
-Start the bridge when the command prints **bridge filtering active**. The filter
+When the command prints **bridge filtering active**, start the bridge, then
+restart Continuwuity so it retries the held deliveries immediately. The filter
 removes exact imported event IDs and forwards new messages, device messages and
-other transaction data. It leaves Matrix history intact. Continuwuity retries
-failed deliveries when new bridge-room traffic arrives after its backoff;
-if the command waits without receiving transactions, send a new message in a
-bridge room. Leave the filter running until it reports **direct delivery
-restored** and exits. If interrupted, rerun the same command; delivery remains
-routed through the filter address. Repeat for each bridge.
+other transaction data. It leaves Matrix history intact. Leave the filter
+running until it reports **direct delivery restored** and exits. If interrupted,
+rerun the same command; delivery remains routed through the filter address.
+Repeat for each bridge.
 
 The import report's `complete` field covers the data import. Its
 `bridge_deliveries_held` list names services still waiting for this step;

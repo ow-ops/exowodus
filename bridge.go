@@ -122,8 +122,8 @@ same archive and registration. It does not restore a deleted bridge database.`,
 			if err := b.Route(ctx, admin, u.String()); err != nil {
 				return err
 			}
-			slog.Info("bridge filtering active; the bridge can now be started", "bridge", b.ID, "listen", listener.Addr(), "history_ids", len(history))
-			slog.Info("waiting for Continuwuity to deliver queued transactions; new bridge-room traffic triggers retries")
+			slog.Info("bridge filtering active; start the bridge, then restart Continuwuity", "bridge", b.ID, "listen", listener.Addr(), "history_ids", len(history))
+			slog.Info("waiting for Continuwuity to deliver queued transactions")
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
 			// Two empty checks avoid switching during a queue transition.
